@@ -4,11 +4,11 @@
 namespace irisva {
 struct SurfaceCopier::Impl {
     Impl() {
-        const char *mode = std::getenv("IRIS_VAAPI_COPY");
+        const char *mode = std::getenv("TEGRA_VAAPI_COPY");
         check(!mode || !strcmp(mode, "gpu") || !strcmp(mode, "cpu"),
-              "IRIS_VAAPI_COPY must be gpu or cpu", VA_STATUS_ERROR_INVALID_PARAMETER);
+              "TEGRA_VAAPI_COPY must be gpu or cpu", VA_STATUS_ERROR_INVALID_PARAMETER);
         check(!mode || strcmp(mode, "gpu"),
-              "GPU copy support was disabled at build time; use IRIS_VAAPI_COPY=cpu",
+              "GPU copy support was disabled at build time; use TEGRA_VAAPI_COPY=cpu",
               VA_STATUS_ERROR_UNIMPLEMENTED);
         trace("surface copy selected mode=%s", "cpu");
     }

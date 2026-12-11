@@ -73,12 +73,12 @@ template <class F> VAStatus guard(VADriverContextP ctx, F f) noexcept {
         std::lock_guard<std::recursive_mutex> lock(d.mutex);
         return f(d);
     } catch (const Error &e) {
-        std::fprintf(stderr, "iris-vaapi: %s (VA status %#x)\n", e.what(), e.status);
+        std::fprintf(stderr, "tegra-vaapi: %s (VA status %#x)\n", e.what(), e.status);
         return e.status;
     } catch (const std::bad_alloc &) {
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     } catch (const std::exception &e) {
-        std::fprintf(stderr, "iris-vaapi: %s\n", e.what());
+        std::fprintf(stderr, "tegra-vaapi: %s\n", e.what());
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
 }
@@ -1125,6 +1125,7 @@ API(
               s->memory->origin == MemoryOrigin::MsmCoherent ||
               s->memory->origin == MemoryOrigin::MsmWriteCombined ||
               s->memory->origin == MemoryOrigin::DmaHeap ||
+              s->memory->origin == MemoryOrigin::NvSurface ||
               s->memory->origin == MemoryOrigin::Imported,
           "writable export requires independent storage", VA_STATUS_ERROR_UNIMPLEMENTED);
     if (!s->memory) s->memory = allocate_undecoded_surface(ctx, *s); auto m = s->memory;
@@ -1222,7 +1223,7 @@ extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
         ctx->max_image_formats = 5;
         ctx->max_subpic_formats = 1;
         ctx->max_display_attributes = 1;
-        ctx->str_vendor = "Iris V4L2 stateful VA-API backend";
+        ctx->str_vendor = "NVIDIA Tegra NVDEC V4L2 VA-API backend";
         auto &v = *ctx->vtable;
         if (ctx->vtable_vpp && vpp_supported(VAProfileNone, VAEntrypointVideoProc)) {
             auto &vpp = *ctx->vtable_vpp;
@@ -1313,7 +1314,7 @@ extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
         ctx->pDriverData = d.release();
         return VA_STATUS_SUCCESS;
     } catch (const std::exception &e) {
-        std::fprintf(stderr, "iris-vaapi: init: %s\n", e.what());
+        std::fprintf(stderr, "tegra-vaapi: init: %s\n", e.what());
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
 }

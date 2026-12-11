@@ -65,32 +65,6 @@ void validate(const Memory &m, unsigned width, unsigned height, unsigned bytes) 
           "persistent surface copy exceeds buffer layout", VA_STATUS_ERROR_INVALID_SURFACE);
 }
 } // namespace
-std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned height,
-                                         unsigned fourcc) {
-    auto m = std::make_shared<Memory>();
-    m->width = width;
-    m->height = height;
-    m->fourcc = fourcc;
-    unsigned bytes_per_sample = is_rgb(fourcc) ? 4 : fourcc == VA_FOURCC_P010 ? 2 : 1;
-    // Iris aligns linear P010 rows to 256 bytes (NV12 to 128) for both the
-    // encoder input and decoder output; match it so surfaces can be shared.
-    unsigned pitch_align = fourcc == VA_FOURCC_P010 ? 256 : 128;
-    m->stride = (width * bytes_per_sample + pitch_align - 1) & ~(pitch_align - 1);
-    m->storage_height = (height + 31) & ~31u;
-    long page_size = sysconf(_SC_PAGESIZE);
-    check(page_size > 0, "cannot determine page size");
-    size_t size = size_t(m->stride) * m->storage_height;
-    if (!is_rgb(fourcc))
-        size = size * 3 / 2;
-    m->size = (size + size_t(page_size) - 1) / size_t(page_size) * size_t(page_size);
-    int coherent = 0;
-    m->fd = irisva_msm_allocate(render_fd, m->size, &coherent);
-    m->origin = coherent ? MemoryOrigin::MsmCoherent : MemoryOrigin::MsmWriteCombined;
-    check(m->fd >= 0, "allocate/export MSM surface", VA_STATUS_ERROR_ALLOCATION_FAILED);
-    trace("allocated surface %ux%u fourcc=%#x pitch=%u size=%zu coherent=%d", width, height, fourcc,
-          m->stride, m->size, coherent);
-    return m;
-}
 void fill_neutral_surface(Memory &memory, unsigned width, unsigned height) {
     check(memory.fourcc == VA_FOURCC_NV12 || memory.fourcc == VA_FOURCC_P010,
           "unsupported replacement surface format", VA_STATUS_ERROR_INVALID_IMAGE_FORMAT);

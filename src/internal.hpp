@@ -24,9 +24,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <type_traits>
-
-extern "C" int irisva_msm_allocate(int drm_fd, uint64_t size, int *coherent);
-extern "C" int irisva_msm_allocate_coherent(int drm_fd, uint64_t size);
+#include <functional>
 
 namespace irisva {
 inline bool is_rgb(unsigned fourcc) {
@@ -41,16 +39,19 @@ inline void check(bool b, const char *m, VAStatus s = VA_STATUS_ERROR_OPERATION_
         throw Error(s, m);
 }
 inline bool debug() {
-    return std::getenv("IRIS_VAAPI_DEBUG") != nullptr;
+    static const bool enabled = std::getenv("TEGRA_VAAPI_DEBUG") != nullptr;
+    return enabled;
 }
 template <class... A> void trace(const char *f, A... a) {
     if (debug()) {
-        std::fprintf(stderr, "iris-vaapi: ");
+        std::fprintf(stderr, "tegra-vaapi: ");
         std::fprintf(stderr, f, a...);
         std::fprintf(stderr, "\n");
     }
 }
-enum class MemoryOrigin { Unknown, MsmWriteCombined, MsmCoherent, DmaHeap, Imported, Iris };
+// Iris: decoder session storage (V4L2 OUTPUT/CAPTURE buffers), never exported.
+// NvSurface: an independent NvBufSurface allocation owned by this driver.
+enum class MemoryOrigin { Unknown, MsmWriteCombined, MsmCoherent, DmaHeap, Imported, Iris, NvSurface };
 struct Memory {
     MemoryOrigin origin = MemoryOrigin::Unknown;
     int fd = -1;
@@ -66,6 +67,9 @@ struct Memory {
     bool queued = false;
     std::shared_ptr<void> vpp_registration;
     std::shared_ptr<void> vulkan_registration;
+    // Frees storage that is not a plain DMA-BUF fd and munmap() mapping, such as
+    // an NvBufSurface (which owns its fd) or a libnvv4l2 OUTPUT mapping.
+    std::function<void(Memory &)> release;
     ~Memory();
     uint8_t *map();
     // Byte offset of the chroma plane from the start of the buffer.
@@ -156,6 +160,10 @@ struct HevcState {
     std::vector<uint8_t> vps, sps;
     std::map<unsigned, std::vector<uint8_t>> pps;
 };
+inline bool is_h264(VAProfile p) {
+    return p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
+           p == VAProfileH264High;
+}
 inline bool is_hevc(VAProfile p) {
     return p == VAProfileHEVCMain || p == VAProfileHEVCMain10;
 }
@@ -219,16 +227,32 @@ class Decoder {
     int render_fd_; // Borrowed from the VA display, which outlives the decoder.
     FILE *dump_ = nullptr;
     std::mutex mutex_;
+    std::string device_;
+    VAProfile profile_;
     bool output_on_ = false, capture_on_ = false;
     bool source_change_ = false, last_ = false;
+    // After an end-of-stream drain the session must be reopened before the next picture.
+    bool drained_ = false;
     unsigned width_, height_, preferred_pool_size_, fourcc_;
     VAStatus failure_ = VA_STATUS_SUCCESS;
     uint64_t next_token_ = 1;
+    std::chrono::steady_clock::time_point last_submit_;
     std::vector<std::shared_ptr<Memory>> output_, capture_;
     std::map<uint64_t, std::shared_ptr<Surface>> pending_;
     SurfaceCopier copier_;
-    void allocate(unsigned type, unsigned count, std::vector<std::shared_ptr<Memory>> &pool);
+    unsigned num_capture_planes_ = 2;
+    // Pitch-linear pictures handed to VA clients. NVDEC writes block-linear
+    // CAPTURE buffers, which VIC converts into these.
+    std::vector<std::shared_ptr<Memory>> frames_;
+    unsigned frame_width_ = 0, frame_height_ = 0;
+    std::shared_ptr<Memory> acquire_frame();
+    void open_session();
+    void close_session();
+    void allocate_output(unsigned count);
     void configure_capture();
+    void complete(std::map<uint64_t, std::shared_ptr<Surface>>::iterator it,
+                  const std::shared_ptr<Memory> &capture);
+    void drain();
     void pump(int timeout_ms);
     void requeue();
     void recover_picture(uint64_t token);
@@ -288,6 +312,13 @@ class Encoder {
 void copy_surface(Memory &destination, Memory &source, unsigned width, unsigned height);
 std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned height,
                                          unsigned fourcc);
+// NvBufSurface allocation. Pitch-linear surfaces use the layout VA exports and
+// maps; NVDEC itself only writes block-linear surfaces.
+std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsigned fourcc,
+                                           bool block_linear = false);
+// Copies (and converts layout) between NvBufSurfaces on the VIC engine, over the
+// region both share, without scaling. Returns false if either is not an NvBufSurface.
+bool transform_surface(Memory &destination, const Memory &source);
 void fill_neutral_surface(Memory &memory, unsigned width, unsigned height);
 void wait_surface_access(const Memory &memory, short events);
 bool vpp_supported(VAProfile profile, VAEntrypoint entrypoint);
