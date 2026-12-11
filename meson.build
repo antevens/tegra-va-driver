@@ -46,6 +46,22 @@ shared_library(
   install_dir: driver_install_dir,
 )
 
+# Preload shim that lets Chromium's ANGLE-on-EGL run on NVIDIA's Jetson X server
+# (EGL config/visual depth match, DRI3Open answered with an NVIDIA render node).
+egl = dependency('egl')
+x11 = dependency('x11')
+xcb = dependency('xcb')
+xcb_dri3 = dependency('xcb-dri3')
+dl = cpp.find_library('dl')
+shim_dir = get_option('libdir') / 'egl-visual-fix'
+shared_library('egl-visual-fix', 'tools/egl-visual-fix/egl-visual-fix.c',
+  dependencies: [egl, x11, dl, threads], link_args: ['-Wl,--no-as-needed'],
+  install: true, install_dir: shim_dir)
+shared_library('egl-visual-fix-preload',
+  'tools/egl-visual-fix/egl-visual-fix-preload.c', 'tools/egl-visual-fix/dri3-open-fix.c',
+  dependencies: [xcb, xcb_dri3, dl, threads], link_args: ['-Wl,--no-as-needed'],
+  install: true, install_dir: shim_dir)
+
 install_data('tools/tegra-video-boost', install_dir: get_option('sbindir'),
              install_mode: 'rwxr-xr-x')
 install_data('packaging/systemd/tegra-video-boost.service',
