@@ -28,6 +28,7 @@ sources = files(
   'src/surface-copy.cpp',
   'src/cpu-copy.cpp',
   'src/tegra.cpp',
+  'src/tegra-vpp.cpp',
   'src/vp9.cpp',
 )
 headers = files('src/internal.hpp', 'src/tegra.hpp')

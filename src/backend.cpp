@@ -212,9 +212,9 @@ static VAImageFormat image_format(unsigned fourcc) {
     f.bits_per_pixel = fourcc == VA_FOURCC_P010 ? 24 : 12;
     if (is_rgb(fourcc)) {
         f.bits_per_pixel = f.depth = 32;
-        f.red_mask = fourcc == VA_FOURCC_BGRA ? 0xff0000 : 0xff;
+        f.red_mask = is_bgra_order(fourcc) ? 0xff0000 : 0xff;
         f.green_mask = 0xff00;
-        f.blue_mask = fourcc == VA_FOURCC_BGRA ? 0xff : 0xff0000;
+        f.blue_mask = is_bgra_order(fourcc) ? 0xff : 0xff0000;
         f.alpha_mask = 0xff000000;
     }
     return f;
@@ -337,6 +337,7 @@ API(
               encode_supported(d, p, e),
           "unsupported entrypoint", VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT);
     Config config{p, e, VA_RC_CQP}; check(id, "null config ID", VA_STATUS_ERROR_INVALID_PARAMETER);
+    trace("create_config profile=%d entrypoint=%d attribs=%d", int(p), int(e), count);
     for (int i = 0; i < count; ++i) {
         if (e == VAEntrypointEncSlice) {
             const auto type = attrs[i].type;
@@ -380,8 +381,9 @@ API(
     query_surfaces, (VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *attrs, unsigned *count),
     auto config = lookup(d.configs, id, VA_STATUS_ERROR_INVALID_CONFIG);
     auto profile = config.profile;
+    trace("query_surfaces profile=%d entrypoint=%d", int(profile), int(config.entrypoint));
     check(count, "null surface attribute count", VA_STATUS_ERROR_INVALID_PARAMETER);
-    VASurfaceAttrib a[9]{};
+    VASurfaceAttrib a[10]{};
     VASurfaceAttribType types[] = {VASurfaceAttribPixelFormat, VASurfaceAttribMinWidth,
                                    VASurfaceAttribMinHeight, VASurfaceAttribMaxWidth,
                                    VASurfaceAttribMaxHeight, VASurfaceAttribMemoryType};
@@ -409,6 +411,8 @@ API(
         a[n++].value.value.i = VA_FOURCC_BGRA;
         a[n] = a[0];
         a[n++].value.value.i = VA_FOURCC_RGBA;
+        a[n] = a[0];
+        a[n++].value.value.i = VA_FOURCC_ARGB;
     } else if (values[0] != VA_FOURCC_NV12 &&
                (render_formats(profile, config.entrypoint) & VA_RT_FORMAT_YUV420)) {
         a[n] = a[0];
@@ -441,7 +445,7 @@ prime_descriptor(const VASurfaceAttribExternalBuffers &external) {
     layer.drm_format = external.pixel_format == VA_FOURCC_P010 ? DRM_FORMAT_P010 : DRM_FORMAT_NV12;
     if (rgb)
         layer.drm_format =
-            external.pixel_format == VA_FOURCC_BGRA ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR8888;
+            is_bgra_order(external.pixel_format) ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR8888;
     layer.num_planes = rgb ? 1 : 2;
     for (unsigned i = 0; i < layer.num_planes; ++i) {
         layer.offset[i] = external.offsets[i];
@@ -463,7 +467,7 @@ static std::shared_ptr<Memory> import_prime(const VADRMPRIMESurfaceDescriptor &d
         const auto &l = desc.layers[0];
         check(desc.num_layers == 1 && l.num_planes == 1 && !l.object_index[0] &&
                   l.drm_format ==
-                      (fourcc == VA_FOURCC_BGRA ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR8888) &&
+                      (is_bgra_order(fourcc) ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR8888) &&
                   !(l.offset[0] & 3) && !(l.pitch[0] & 3) && l.pitch[0] >= width * 4 &&
                   uint64_t(l.offset[0]) + uint64_t(height - 1) * l.pitch[0] + width * 4 <=
                       desc.objects[0].size,
@@ -518,6 +522,7 @@ static std::shared_ptr<Memory> import_prime(const VADRMPRIMESurfaceDescriptor &d
     m->chroma_skew = rgb ? 0 : (offsets[1] - offsets[0]) % pitches[0];
     m->data_offset = offsets[0];
     m->origin = MemoryOrigin::Imported;
+    wrap_nvsurface(*m); // Lets VIC write it (VPP targets, persistent decode targets).
     return m;
 }
 API(
@@ -701,7 +706,7 @@ API(
               "unsupported decoder surface format", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     }
     check(c->entrypoint == VAEntrypointVideoProc
-              ? (s->fourcc == VA_FOURCC_NV12 || s->fourcc == VA_FOURCC_P010)
+              ? (s->fourcc == VA_FOURCC_NV12 || s->fourcc == VA_FOURCC_P010 || is_rgb(s->fourcc))
               : s->fourcc == (c->entrypoint == VAEntrypointVLD ? c->decode_fourcc
                                                             : profile_fourcc(c->internal_profile)),
           "surface format does not match context", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
@@ -965,7 +970,8 @@ API(query_error, (VADriverContextP ctx, VASurfaceID id, VAStatus status, void **
 API(query_images, (VADriverContextP ctx, VAImageFormat *out, int *count), (void)d;
     out[0] = image_format(VA_FOURCC_NV12); out[1] = image_format(VA_FOURCC_I420);
     out[2] = image_format(VA_FOURCC_P010); out[3] = image_format(VA_FOURCC_BGRA);
-    out[4] = image_format(VA_FOURCC_RGBA); *count = 5; return VA_STATUS_SUCCESS;)
+    out[4] = image_format(VA_FOURCC_RGBA); out[5] = image_format(VA_FOURCC_ARGB); *count = 6;
+    return VA_STATUS_SUCCESS;)
 API(new_image, (VADriverContextP ctx, VAImageFormat *f, int w, int h, VAImage *out),
     *out = create_image(d, f->fourcc, w, h);
     return VA_STATUS_SUCCESS;)
@@ -1141,7 +1147,7 @@ API(
     desc.objects[0].drm_format_modifier = DRM_FORMAT_MOD_LINEAR; if (is_rgb(m->fourcc)) {
         desc.num_layers = 1;
         desc.layers[0].drm_format =
-            m->fourcc == VA_FOURCC_BGRA ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR8888;
+            is_bgra_order(m->fourcc) ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR8888;
         desc.layers[0].num_planes = 1;
         desc.layers[0].pitch[0] = m->stride;
         desc.layers[0].offset[0] = m->data_offset;
@@ -1221,7 +1227,7 @@ extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
         ctx->max_entrypoints = 2;
         ctx->max_attributes = 16;
         // libva validates nonzero allocation bounds even when queries return no entries.
-        ctx->max_image_formats = 5;
+        ctx->max_image_formats = 6;
         ctx->max_subpic_formats = 1;
         ctx->max_display_attributes = 1;
         ctx->str_vendor = "NVIDIA Tegra NVDEC V4L2 VA-API backend";

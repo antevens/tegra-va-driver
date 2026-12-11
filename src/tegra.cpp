@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// NVIDIA Jetson (Tegra) surface allocation, plus the encoder and video
-// processing entry points, which are not implemented on Tegra yet.
+// NVIDIA Jetson (Tegra) surface allocation and VIC copies, the NVDEC/VIC clock
+// boost client, and the encoder entry points (not implemented on Tegra yet).
 #include "internal.hpp"
 #include "tegra.hpp"
 #include <nvbufsurface.h>
@@ -15,17 +15,21 @@
 namespace irisva {
 std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsigned fourcc,
                                            bool block_linear) {
-    check(fourcc == VA_FOURCC_NV12 || fourcc == VA_FOURCC_P010,
-          "Tegra surfaces support NV12 and P010 only", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+    bool rgb = is_rgb(fourcc);
+    check(fourcc == VA_FOURCC_NV12 || fourcc == VA_FOURCC_P010 || (rgb && !block_linear),
+          "Tegra surfaces support NV12, P010, BGRA and RGBA", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     NvBufSurfaceAllocateParams params{};
     params.params.width = width;
     params.params.height = height;
     params.params.layout = block_linear ? NVBUF_LAYOUT_BLOCK_LINEAR : NVBUF_LAYOUT_PITCH;
     // P010: 16-bit samples with the data in the high 10 bits, as VA expects.
-    params.params.colorFormat =
-        fourcc == VA_FOURCC_P010 ? NVBUF_COLOR_FORMAT_NV12_10LE : NVBUF_COLOR_FORMAT_NV12;
+    // NVBUF BGRA/RGBA have the same byte order as VA BGRA/RGBA.
+    params.params.colorFormat = fourcc == VA_FOURCC_P010   ? NVBUF_COLOR_FORMAT_NV12_10LE
+                                : is_bgra_order(fourcc)    ? NVBUF_COLOR_FORMAT_BGRA
+                                : fourcc == VA_FOURCC_RGBA ? NVBUF_COLOR_FORMAT_RGBA
+                                                           : NVBUF_COLOR_FORMAT_NV12;
     params.params.memType = NVBUF_MEM_SURFACE_ARRAY;
-    params.memtag = NvBufSurfaceTag_VIDEO_DEC;
+    params.memtag = rgb ? NvBufSurfaceTag_VIDEO_CONVERT : NvBufSurfaceTag_VIDEO_DEC;
     NvBufSurface *surface = nullptr;
     check(!NvBufSurfaceAllocate(&surface, 1, &params) && surface,
           "NvBufSurfaceAllocate failed", VA_STATUS_ERROR_ALLOCATION_FAILED);
@@ -33,9 +37,10 @@ std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsi
     surface->numFilled = 1;
     const auto &buffer = surface->surfaceList[0];
     const auto &planes = buffer.planeParams;
-    if (planes.num_planes != 2 ||
-        (!block_linear && (planes.pitch[0] != planes.pitch[1] || planes.offset[0] ||
-                           planes.offset[1] < planes.pitch[0] * height))) {
+    if (planes.num_planes != (rgb ? 1u : 2u) ||
+        (!block_linear && !rgb &&
+         (planes.pitch[0] != planes.pitch[1] || planes.offset[0] ||
+          planes.offset[1] < planes.pitch[0] * height))) {
         NvBufSurfaceDestroy(surface);
         throw Error(VA_STATUS_ERROR_ALLOCATION_FAILED, "unexpected NvBufSurface plane layout");
     }
@@ -46,9 +51,10 @@ std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsi
     m->width = width;
     m->height = height;
     m->fourcc = fourcc;
+    m->nvsurface = surface;
     m->stride = planes.pitch[0];
-    m->storage_height = planes.offset[1] / planes.pitch[0];
-    m->chroma_skew = planes.offset[1] % planes.pitch[0];
+    m->storage_height = rgb ? height : planes.offset[1] / planes.pitch[0];
+    m->chroma_skew = rgb ? 0 : planes.offset[1] % planes.pitch[0];
     // The NvBufSurface owns the fd; NvBufSurfaceFromFd() only knows the original.
     m->release = [surface](Memory &self) {
         if (self.mapping)
@@ -59,20 +65,87 @@ std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsi
           fourcc, block_linear ? "block-linear" : "pitch-linear", m->stride, m->size, m->fd);
     return m;
 }
-bool transform_surface(Memory &destination, const Memory &source) {
-    NvBufSurface *src = nullptr, *dst = nullptr;
-    if (NvBufSurfaceFromFd(source.fd, reinterpret_cast<void **>(&src)) || !src ||
-        NvBufSurfaceFromFd(destination.fd, reinterpret_cast<void **>(&dst)) || !dst)
-        return false;
+void wrap_nvsurface(Memory &memory) {
+    if (memory.nvsurface || memory.fd < 0)
+        return;
+    bool rgb = is_rgb(memory.fourcc);
+    NvBufSurfaceMapParams map{};
+    map.num_planes = rgb ? 1 : 2;
+    map.totalSize = uint32_t(memory.size);
+    map.memType = NVBUF_MEM_SURFACE_ARRAY;
+    map.layout = NVBUF_LAYOUT_PITCH;
+    map.colorFormat = memory.fourcc == VA_FOURCC_P010 ? NVBUF_COLOR_FORMAT_NV12_10LE
+                      : is_bgra_order(memory.fourcc)  ? NVBUF_COLOR_FORMAT_BGRA
+                      : memory.fourcc == VA_FOURCC_RGBA ? NVBUF_COLOR_FORMAT_RGBA
+                                                        : NVBUF_COLOR_FORMAT_NV12;
+    map.chromaSubsampling = NVBUFSURFACE_CHROMA_SUBSAMPLING_PARAMS_DEFAULT;
+    unsigned bytes = rgb ? 4 : memory.fourcc == VA_FOURCC_P010 ? 2 : 1;
+    map.planes[0].width = memory.width;
+    map.planes[0].height = memory.height;
+    map.planes[0].pitch = memory.stride;
+    map.planes[0].offset = memory.data_offset;
+    map.planes[0].psize = rgb ? uint32_t(memory.size) - memory.data_offset
+                              : uint32_t(memory.chroma()) - memory.data_offset;
+    if (!rgb) {
+        map.planes[1].width = (memory.width + 1) / 2;
+        map.planes[1].height = (memory.height + 1) / 2;
+        map.planes[1].pitch = memory.stride;
+        map.planes[1].offset = uint32_t(memory.chroma());
+        map.planes[1].psize = uint32_t(memory.size - memory.chroma());
+    }
+    (void)bytes;
+    int fd = fcntl(memory.fd, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    map.fd = uint64_t(fd);
+    // libnvbufsurface prints import failures to stdout; keep them off it.
+    std::fflush(stdout);
+    int saved = dup(STDOUT_FILENO), null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (saved >= 0 && null >= 0)
+        dup2(null, STDOUT_FILENO);
+    NvBufSurface *surface = nullptr;
+    int result = NvBufSurfaceImport(&surface, &map);
+    std::fflush(stdout);
+    if (saved >= 0) {
+        dup2(saved, STDOUT_FILENO);
+        close(saved);
+    }
+    if (null >= 0)
+        close(null);
+    if (result || !surface) {
+        close(fd);
+        trace("imported DMA-BUF is not an NvBufSurface; VIC cannot write it");
+        return;
+    }
+    surface->numFilled = 1;
+    memory.nvsurface = surface;
+    memory.release = [surface](Memory &self) {
+        if (self.mapping)
+            munmap(self.mapping, self.size);
+        NvBufSurfaceDestroy(surface);
+        if (self.fd >= 0)
+            close(self.fd);
+    };
+    trace("wrapped imported DMA-BUF %ux%u fourcc=%#x pitch=%u as NvBufSurface", memory.width,
+          memory.height, memory.fourcc, memory.stride);
+}
+void vic_session() {
     // Session parameters are per thread; VA calls may arrive on any thread.
     thread_local bool session = false;
-    if (!session) {
-        NvBufSurfTransformConfigParams config{};
-        config.compute_mode = NvBufSurfTransformCompute_VIC;
-        check(NvBufSurfTransformSetSessionParams(&config) == NvBufSurfTransformError_Success,
-              "VIC session setup failed");
-        session = true;
-    }
+    if (session)
+        return;
+    NvBufSurfTransformConfigParams config{};
+    config.compute_mode = NvBufSurfTransformCompute_VIC;
+    check(NvBufSurfTransformSetSessionParams(&config) == NvBufSurfTransformError_Success,
+          "VIC session setup failed");
+    session = true;
+}
+bool transform_surface(Memory &destination, const Memory &source) {
+    auto *src = static_cast<NvBufSurface *>(source.nvsurface);
+    auto *dst = static_cast<NvBufSurface *>(destination.nvsurface);
+    if (!src || !dst)
+        return false; // Foreign storage, such as a client-imported DMA-BUF.
+    vic_session();
     // Same-size region: a layout (block-linear to pitch-linear) copy, no scaling.
     unsigned width = std::min(source.width, destination.width);
     unsigned height = std::min(source.height, destination.height);
@@ -159,29 +232,4 @@ void render_encode_buffer(EncodeSettings &, EncodePicture &, const Buffer &) {
     throw Error(VA_STATUS_ERROR_UNIMPLEMENTED, "encoding is not implemented on Tegra");
 }
 
-// Video processing (VIC) is not implemented on Tegra yet.
-bool vpp_supported(VAProfile, VAEntrypoint) {
-    return false;
-}
-void vpp_caps(VAProcPipelineCaps &caps, bool) {
-    caps = {};
-}
-void vpp_filter(const Buffer &) {
-    throw Error(VA_STATUS_ERROR_UNSUPPORTED_FILTER, "video processing is not implemented");
-}
-VppPicture vpp_picture(const Buffer &, const std::shared_ptr<Surface> &, const Surface &,
-                       const Buffer *, bool) {
-    throw Error(VA_STATUS_ERROR_UNIMPLEMENTED, "video processing is not implemented");
-}
-struct Vpp::Impl {};
-Vpp::Vpp(int) {
-    throw Error(VA_STATUS_ERROR_UNIMPLEMENTED, "video processing is not implemented");
-}
-Vpp::~Vpp() = default;
-bool Vpp::tone_mapping_supported() {
-    return false;
-}
-void Vpp::process(const std::vector<VppPicture> &, const std::shared_ptr<Surface> &) {
-    throw Error(VA_STATUS_ERROR_UNIMPLEMENTED, "video processing is not implemented");
-}
 } // namespace irisva

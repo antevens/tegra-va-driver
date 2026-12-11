@@ -28,7 +28,12 @@
 
 namespace irisva {
 inline bool is_rgb(unsigned fourcc) {
-    return fourcc == VA_FOURCC_BGRA || fourcc == VA_FOURCC_RGBA;
+    return fourcc == VA_FOURCC_BGRA || fourcc == VA_FOURCC_RGBA || fourcc == VA_FOURCC_ARGB;
+}
+// B,G,R,A byte order (DRM ARGB8888). Chromium names this VA_FOURCC_ARGB ("AR24")
+// and recognises no other RGB fourcc; VA_FOURCC_BGRA is the same layout.
+inline bool is_bgra_order(unsigned fourcc) {
+    return fourcc == VA_FOURCC_BGRA || fourcc == VA_FOURCC_ARGB;
 }
 struct Error : std::runtime_error {
     VAStatus status;
@@ -70,6 +75,8 @@ struct Memory {
     // Frees storage that is not a plain DMA-BUF fd and munmap() mapping, such as
     // an NvBufSurface (which owns its fd) or a libnvv4l2 OUTPUT mapping.
     std::function<void(Memory &)> release;
+    // NvBufSurface describing this storage for VIC (NvBufSurfTransform), if any.
+    void *nvsurface = nullptr;
     ~Memory();
     uint8_t *map();
     // Byte offset of the chroma plane from the start of the buffer.
@@ -320,6 +327,11 @@ std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsi
 // Copies (and converts layout) between NvBufSurfaces on the VIC engine, over the
 // region both share, without scaling. Returns false if either is not an NvBufSurface.
 bool transform_surface(Memory &destination, const Memory &source);
+// Gives imported DMA-BUF storage an NvBufSurface description so VIC can write
+// it. Leaves memory.nvsurface null if the buffer is not NvBufSurface-compatible.
+void wrap_nvsurface(Memory &memory);
+// Selects VIC for NvBufSurfTransform on the calling thread.
+void vic_session();
 // NVDEC/VIC clock boost while decoding (see tools/tegra-video-boost).
 void boost_connect();
 void boost_ping();
@@ -332,6 +344,9 @@ struct VppPicture {
     std::shared_ptr<Surface> source;
     VARectangle region{}, output{};
     VABlendState blend{};
+    VAProcColorStandardType input_standard = VAProcColorStandardNone;
+    VAProcColorProperties input_properties{};
+    unsigned filter_flags = 0;
     VAProcColorStandardType color_standard = VAProcColorStandardNone;
     VAProcColorProperties color_properties{};
     unsigned rotation = VA_ROTATION_NONE;
