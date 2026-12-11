@@ -398,6 +398,7 @@ void Decoder::complete(std::map<uint64_t, std::shared_ptr<Surface>>::iterator it
     auto token = it->first;
     auto surface = it->second;
     surface->status = VA_STATUS_SUCCESS;
+    auto convert_start = std::chrono::steady_clock::now();
     try {
         if (surface->persistent_export) {
             // Keep the fd/offset/pitch which the client already imported.
@@ -421,7 +422,17 @@ void Decoder::complete(std::map<uint64_t, std::shared_ptr<Surface>>::iterator it
     }
     surface->pending = false;
     pending_.erase(it);
-    trace("decoded token=%llu capture=%u", (unsigned long long)token, capture->index);
+    if (debug()) {
+        auto now = std::chrono::steady_clock::now();
+        auto us = [&](std::chrono::steady_clock::time_point t) {
+            return (long long)std::chrono::duration_cast<std::chrono::microseconds>(now - t).count();
+        };
+        auto t = submitted_.find(token);
+        trace("decoded token=%llu capture=%u latency-us=%lld vic-us=%lld", (unsigned long long)token,
+              capture->index, t == submitted_.end() ? -1LL : us(t->second), us(convert_start));
+        if (t != submitted_.end())
+            submitted_.erase(t);
+    }
 }
 void Decoder::pump(int timeout_ms) {
     check(failure_ == VA_STATUS_SUCCESS, "decoder session has failed", failure_);
@@ -583,6 +594,8 @@ void Decoder::submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Su
     surface->token = token;
     surface->status = VA_STATUS_SUCCESS;
     pending_[token] = surface;
+    if (debug())
+        submitted_[token] = std::chrono::steady_clock::now();
     last_submit_ = std::chrono::steady_clock::now();
     trace("submit token=%llu bytes=%zu", (unsigned long long)token, bytes.size());
     if (!capture_on_) {

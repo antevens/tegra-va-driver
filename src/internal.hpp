@@ -239,6 +239,7 @@ class Decoder {
     std::chrono::steady_clock::time_point last_submit_;
     std::vector<std::shared_ptr<Memory>> output_, capture_;
     std::map<uint64_t, std::shared_ptr<Surface>> pending_;
+    std::map<uint64_t, std::chrono::steady_clock::time_point> submitted_; // Debug timing.
     SurfaceCopier copier_;
     unsigned num_capture_planes_ = 2;
     // Pitch-linear pictures handed to VA clients. NVDEC writes block-linear
