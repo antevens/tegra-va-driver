@@ -7,6 +7,10 @@
 #include <nvbufsurface.h>
 #include <nvbufsurftransform.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace irisva {
 std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsigned fourcc,
@@ -87,6 +91,45 @@ std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned
                                          unsigned fourcc) {
     (void)render_fd;
     return allocate_nvsurface(width, height, fourcc);
+}
+
+// Clock boost: tegra-video-boost raises the NVDEC/VIC minimum clock while it
+// receives pings. The socket is connected at driver initialization, before a
+// client such as Chromium's GPU process enters its sandbox; sending on it later
+// is allowed there. Without the service, pings are silently dropped.
+namespace {
+int boost_fd = -1;
+}
+void boost_connect() {
+    if (boost_fd >= 0 || std::getenv("TEGRA_VAAPI_NO_BOOST"))
+        return;
+    const char *path = std::getenv("TEGRA_VIDEO_BOOST_SOCKET");
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::snprintf(address.sun_path, sizeof(address.sun_path), "%s",
+                  path ? path : "/run/tegra-video-boost/socket");
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return;
+    if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+        trace("clock boost service unavailable at %s", address.sun_path);
+        close(fd);
+        return;
+    }
+    boost_fd = fd;
+}
+void boost_ping() {
+    static std::atomic<int64_t> last{0};
+    if (boost_fd < 0)
+        return;
+    int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count();
+    int64_t previous = last.load();
+    if (now - previous < 500 || !last.compare_exchange_strong(previous, now))
+        return;
+    char ping = 1;
+    (void)send(boost_fd, &ping, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 
 // Encoding (NVENC) is not implemented on Tegra yet.

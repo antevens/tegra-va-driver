@@ -1211,6 +1211,7 @@ extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
     try {
         auto d = std::make_unique<Driver>();
         d->device = find_device(d->av1);
+        boost_connect(); // Before a client sandbox engages.
         d->encoder_device = find_encoder_device();
         d->encoder_main10 =
             !d->encoder_device.empty() && encoder_supports_main10(d->encoder_device);

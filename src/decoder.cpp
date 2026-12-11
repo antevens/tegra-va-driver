@@ -593,6 +593,7 @@ void Decoder::submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Su
     surface->pending = true;
     surface->token = token;
     surface->status = VA_STATUS_SUCCESS;
+    boost_ping();
     pending_[token] = surface;
     if (debug())
         submitted_[token] = std::chrono::steady_clock::now();

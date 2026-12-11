@@ -45,6 +45,10 @@ shared_library(
   install_dir: driver_install_dir,
 )
 
+install_data('tools/tegra-video-boost', install_dir: get_option('sbindir'),
+             install_mode: 'rwxr-xr-x')
+install_data('packaging/systemd/tegra-video-boost.service',
+             install_dir: 'lib' / 'systemd' / 'system')
 install_data('README.md', install_dir: get_option('datadir') / 'doc' / meson.project_name())
 install_data('LICENSE', install_dir: get_option('datadir') / 'licenses' / meson.project_name())
 

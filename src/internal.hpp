@@ -320,6 +320,9 @@ std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsi
 // Copies (and converts layout) between NvBufSurfaces on the VIC engine, over the
 // region both share, without scaling. Returns false if either is not an NvBufSurface.
 bool transform_surface(Memory &destination, const Memory &source);
+// NVDEC/VIC clock boost while decoding (see tools/tegra-video-boost).
+void boost_connect();
+void boost_ping();
 void fill_neutral_surface(Memory &memory, unsigned width, unsigned height);
 void wait_surface_access(const Memory &memory, short events);
 bool vpp_supported(VAProfile profile, VAEntrypoint entrypoint);

@@ -1,0 +1,12 @@
+[Unit]
+Description=Raise NVDEC/VIC clocks while VA-API video decoding is active
+Documentation=file:///usr/share/doc/tegra-va-driver/README.md
+
+[Service]
+ExecStart=/usr/sbin/tegra-video-boost
+RuntimeDirectory=tegra-video-boost
+RuntimeDirectoryMode=0755
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

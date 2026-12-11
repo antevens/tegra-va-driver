@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Raise NVDEC and VIC clocks while VA-API video decoding is active.
+
+Jetson's load-based devfreq governor (tegra_wmark) keeps NVDEC and VIC near
+their lowest clock when a client decodes one picture at a time, as Chromium
+does, which halves 4K playback speed. The VA driver sends a datagram to this
+service at most twice a second while it decodes. While pings arrive, the
+engines' minimum clock is raised to their maximum; IDLE seconds after the
+last ping (pause, end of video, client exit or crash) it is restored.
+"""
+import glob
+import os
+import signal
+import socket
+import sys
+import time
+
+SOCKET = os.environ.get("TEGRA_VIDEO_BOOST_SOCKET", "/run/tegra-video-boost/socket")
+ENGINES = ("nvdec", "vic")
+IDLE = 3.0
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def engines():
+    found = []
+    for path in glob.glob("/sys/class/devfreq/*"):
+        name = os.path.basename(path).split(".")[-1]
+        if name in ENGINES:
+            found.append(path)
+    return sorted(found)
+
+
+def read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+def write(path, value):
+    with open(path, "w") as f:
+        f.write(value)
+
+
+class Boost:
+    def __init__(self, devices):
+        self.devices = devices
+        self.original = {d: read(f"{d}/min_freq") for d in devices}
+        self.active = False
+
+    def set(self, active):
+        if active == self.active:
+            return
+        for d in self.devices:
+            try:
+                write(f"{d}/min_freq", read(f"{d}/max_freq") if active else self.original[d])
+            except OSError as e:
+                log(f"{d}: {e}")
+        self.active = active
+        log("boost on" if active else "boost off")
+
+
+def main():
+    devices = engines()
+    if not devices:
+        log("no NVDEC/VIC devfreq devices found")
+        return 1
+    boost = Boost(devices)
+    os.makedirs(os.path.dirname(SOCKET), exist_ok=True)
+    try:
+        os.unlink(SOCKET)
+    except FileNotFoundError:
+        pass
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    sock.bind(SOCKET)
+    os.chmod(SOCKET, 0o666)  # Pings carry no data; any local client may send them.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    log(f"watching {', '.join(os.path.basename(d) for d in devices)} on {SOCKET}")
+    last = 0.0
+    try:
+        while True:
+            sock.settimeout(IDLE if boost.active else None)
+            try:
+                sock.recv(16)
+                last = time.monotonic()
+                boost.set(True)
+            except socket.timeout:
+                pass
+            if boost.active and time.monotonic() - last >= IDLE:
+                boost.set(False)
+    finally:
+        boost.set(False)
+        sock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
