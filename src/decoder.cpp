@@ -72,6 +72,9 @@ bool expired(std::chrono::steady_clock::time_point start) {
     return std::chrono::steady_clock::now() - start > std::chrono::seconds(5);
 }
 // libnvv4l2 cannot be polled. Sleep briefly; callers retry their dequeues.
+// NVIDIA's DEVICE_POLL control is no substitute: libtegrav4l2 holds its
+// per-fd lock for the whole call, so it blocks submissions from other
+// threads and the SET_POLL_INTERRUPT meant to end it (r36.5).
 void idle(int timeout_ms) {
     if (timeout_ms > 0)
         usleep(1000);
