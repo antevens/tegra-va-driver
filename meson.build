@@ -1,6 +1,6 @@
 project(
   'tegra-va-driver', 'cpp', 'c',
-  version: '0.3.0',
+  version: '0.3.1',
   meson_version: '>=0.61.0',
   license: 'MIT',
   default_options: ['cpp_std=c++17', 'warning_level=2'],

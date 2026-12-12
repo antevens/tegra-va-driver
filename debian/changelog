@@ -1,3 +1,11 @@
+tegra-va-driver (0.3.1) jammy; urgency=high
+
+  * Zero-copy off by default again (TEGRA_VAAPI_ZERO_COPY=1 enables it): on
+    a real HEVC film NVDEC failed to register the many CAPTURE buffers
+    direct decoding uses, and playback showed green frames.
+
+ -- Antonia Stevens <a@ant.st>  Fri, 11 Dec 2026 21:45:00 -0700
+
 tegra-va-driver (0.3.0) jammy; urgency=medium
 
   * Zero-copy, on by default (TEGRA_VAAPI_NO_ZERO_COPY=1 disables it):

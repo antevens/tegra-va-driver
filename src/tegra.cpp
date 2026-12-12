@@ -156,7 +156,10 @@ std::shared_ptr<Memory> linear_copy(const Memory &source) {
     return copy;
 }
 bool zero_copy() {
-    static const bool enabled = !std::getenv("TEGRA_VAAPI_NO_ZERO_COPY");
+    // Off by default: with many distinct CAPTURE buffers, NVDEC fails to
+    // register them (NvRmHost1xStreamPushIncr failed) on real HEVC streams.
+    static const bool enabled = std::getenv("TEGRA_VAAPI_ZERO_COPY") &&
+                                !std::getenv("TEGRA_VAAPI_NO_ZERO_COPY");
     return enabled;
 }
 bool transform_surface(Memory &destination, const Memory &source) {
