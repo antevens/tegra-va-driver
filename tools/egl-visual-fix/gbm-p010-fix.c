@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "shim-scope.h"
 
 #define REAL(name) static __typeof__(name) *next; if (!next) next = (__typeof__(name) *)dlsym(RTLD_NEXT, #name)
 
@@ -37,7 +38,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int enabled(void) {
     static int value = -1;
     if (value < 0)
-        value = !getenv("GBM_P010_FIX_DISABLE");
+        value = !getenv("GBM_P010_FIX_DISABLE") && shim_active();
     return value;
 }
 static int emulated(uint32_t format) {

@@ -10,13 +10,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "shim-scope.h"
 
 void *dlopen(const char *file, int flags) {
     static void *(*next)(const char *, int);
     static char shim[PATH_MAX];
     if (!next)
         next = (void *(*)(const char *, int))dlsym(RTLD_NEXT, "dlopen");
-    if (file && !strcmp(file, "libEGL.so.1") && !getenv("EGL_VISUAL_FIX_DISABLE")) {
+    if (file && !strcmp(file, "libEGL.so.1") && shim_active() && !getenv("EGL_VISUAL_FIX_DISABLE")) {
         if (!shim[0]) {
             Dl_info info;
             if (dladdr((void *)&dlopen, &info) && info.dli_fname) {

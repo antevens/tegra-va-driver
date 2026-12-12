@@ -1,6 +1,6 @@
 project(
   'tegra-va-driver', 'cpp', 'c',
-  version: '0.2.0',
+  version: '0.2.1',
   meson_version: '>=0.61.0',
   license: 'MIT',
   default_options: ['cpp_std=c++17', 'warning_level=2'],
@@ -60,7 +60,7 @@ shared_library('egl-visual-fix', 'tools/egl-visual-fix/egl-visual-fix.c',
   install: true, install_dir: shim_dir)
 shared_library('egl-visual-fix-preload',
   'tools/egl-visual-fix/egl-visual-fix-preload.c', 'tools/egl-visual-fix/dri3-open-fix.c',
-  'tools/egl-visual-fix/gbm-p010-fix.c',
+  'tools/egl-visual-fix/gbm-p010-fix.c', 'tools/egl-visual-fix/shim-scope.c',
   dependencies: [xcb, xcb_dri3, gbm, drm, dl, threads], link_args: ['-Wl,--no-as-needed'],
   install: true, install_dir: shim_dir)
 

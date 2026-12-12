@@ -19,15 +19,29 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "shim-scope.h"
 
-static int device_fd = -1, verbose;
+static int device_fd = -1, verbose, dri3_major = -1;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t fake[16];
 static unsigned fakes;
 
 __attribute__((constructor)) static void init(void) {
     verbose = getenv("EGL_VISUAL_FIX_DEBUG") != NULL;
-    if (getenv("DRI3_OPEN_FIX_DISABLE"))
+    if (getenv("DRI3_OPEN_FIX_DISABLE") || !shim_active())
+        return;
+    // Look up DRI3's major opcode on a private connection, so no request is
+    // ever added to the client's own connection (whose sequence numbers the
+    // client tracks).
+    xcb_connection_t *c = xcb_connect(NULL, NULL);
+    if (c && !xcb_connection_has_error(c)) {
+        const xcb_query_extension_reply_t *ext = xcb_get_extension_data(c, &xcb_dri3_id);
+        if (ext && ext->present)
+            dri3_major = ext->major_opcode;
+    }
+    if (c)
+        xcb_disconnect(c);
+    if (dri3_major < 0)
         return;
     const char *path = getenv("DRI3_OPEN_FIX_DEVICE");
     device_fd = open(path ? path : "/dev/dri/renderD129", O_RDWR | O_CLOEXEC);
@@ -62,6 +76,7 @@ static void *fabricate(uint64_t sequence) {
 }
 
 static int is_dri3_open(xcb_connection_t *c, const struct iovec *vector, const xcb_protocol_request_t *req) {
+    (void)c;
     if (device_fd < 0 || !req)
         return 0;
     if (req->ext == &xcb_dri3_id)
@@ -69,9 +84,8 @@ static int is_dri3_open(xcb_connection_t *c, const struct iovec *vector, const x
     if (req->ext || !vector || !vector[0].iov_base || vector[0].iov_len < 2)
         return 0;
     // Pre-serialized requests (Chromium): match the major and minor opcodes.
-    const xcb_query_extension_reply_t *ext = xcb_get_extension_data(c, &xcb_dri3_id);
     const uint8_t *header = vector[0].iov_base;
-    return ext && ext->present && header[0] == ext->major_opcode && header[1] == XCB_DRI3_OPEN;
+    return header[0] == dri3_major && header[1] == XCB_DRI3_OPEN;
 }
 
 static uint64_t substitute(xcb_connection_t *c) {
