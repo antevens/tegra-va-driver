@@ -40,7 +40,7 @@ decode in hardware.
 ## Components
 
 - **`tegra_drv_video.so`** — the VA-API driver.
-- **`tegra-video-boost`** (systemd service) — when a client decodes one
+- **`tegra-video-boost`** (systemd service, a small C daemon) — when a client decodes one
   picture at a time, as Chromium does, the default clock governor leaves the
   decoder and VIC near their lowest clocks, which halves 4K playback speed.
   The driver pings this service while decoding; it raises the engines'

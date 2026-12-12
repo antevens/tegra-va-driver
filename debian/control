@@ -10,7 +10,7 @@ Rules-Requires-Root: no
 
 Package: tegra-va-driver
 Architecture: arm64
-Depends: ${shlibs:Depends}, ${misc:Depends}, python3, nvidia-l4t-multimedia
+Depends: ${shlibs:Depends}, ${misc:Depends}, nvidia-l4t-multimedia
 Recommends: tegra-libva
 Provides: va-driver
 Description: VA-API driver for NVIDIA Jetson (Tegra) NVDEC and VIC

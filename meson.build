@@ -64,8 +64,8 @@ shared_library('egl-visual-fix-preload',
   dependencies: [xcb, xcb_dri3, gbm, drm, dl, threads], link_args: ['-Wl,--no-as-needed'],
   install: true, install_dir: shim_dir)
 
-install_data('tools/tegra-video-boost', install_dir: get_option('sbindir'),
-             install_mode: 'rwxr-xr-x')
+executable('tegra-video-boost', 'tools/tegra-video-boost.c', install: true,
+           install_dir: get_option('sbindir'))
 install_data('packaging/systemd/tegra-video-boost.service',
              install_dir: '/lib/systemd/system')
 install_data('README.md', install_dir: get_option('datadir') / 'doc' / meson.project_name())
