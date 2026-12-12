@@ -1,3 +1,17 @@
+tegra-va-driver (0.3.0) jammy; urgency=medium
+
+  * Zero-copy, on by default (TEGRA_VAAPI_NO_ZERO_COPY=1 disables it):
+    surfaces exported before decoding get block-linear storage exported with
+    its DRM modifier, and H.264/HEVC decode straight into it. Keyframes and
+    VP9/AV1 are still copied.
+  * tegra-video-boost rewritten in C; no python3 dependency.
+  * Removed the Qualcomm-only code (encoder, CDSP/Vulkan VPP, MSM
+    allocator, kernel patches and tests).
+  * tests/tegra/compare.sh: -e exports surfaces first; fails when FFmpeg
+    falls back to software decoding.
+
+ -- Antonia Stevens <a@ant.st>  Fri, 11 Dec 2026 21:10:00 -0700
+
 tegra-va-driver (0.2.2) jammy; urgency=medium
 
   * egl-visual-fix: decide per process whether to act, and set up the DRI3

@@ -37,7 +37,7 @@ decode in hardware.
 - If a client waits on a picture while nothing new is submitted, the session
   is drained and reopened on the next picture.
 
-### Zero-copy (experimental, `TEGRA_VAAPI_ZERO_COPY=1`)
+### Zero-copy (default; `TEGRA_VAAPI_NO_ZERO_COPY=1` disables it)
 
 Surfaces exported before decoding (as Chromium does) get block-linear storage,
 exported with its NVIDIA DRM format modifier, which NVIDIA EGL imports
@@ -90,7 +90,8 @@ Or build the Debian package with `dpkg-buildpackage -b`.
 
 ```sh
 tests/tegra/compare.sh -b build clip...      # bit-exact against FFmpeg's software decoders
-TEGRA_VAAPI_ZERO_COPY=1 tests/tegra/compare.sh -b build -e clip...
+tests/tegra/compare.sh -b build -e clip...   # surfaces exported first (direct decoding)
+TEGRA_VAAPI_NO_ZERO_COPY=1 tests/tegra/compare.sh -b build -e clip...
 ```
 
 `-e` exports every surface before decoding, as Chromium does, which tests
@@ -122,7 +123,7 @@ crashes while hardware video is displayed.
 | `TEGRA_VAAPI_DEBUG=1` | Diagnostics, including per-picture decode latency. |
 | `TEGRA_VAAPI_DEVICE` | Decoder device (default `/dev/nvhost-nvdec`, then `/dev/v4l2-nvdec`). |
 | `TEGRA_VAAPI_DUMP=file` | Write the reconstructed bitstream to a file. |
-| `TEGRA_VAAPI_ZERO_COPY=1` | Block-linear exports and direct decoding (experimental, see above). |
+| `TEGRA_VAAPI_NO_ZERO_COPY=1` | Disable zero-copy: pitch-linear exports and a VIC copy per picture, as in 0.2. |
 | `TEGRA_VAAPI_NO_BOOST`, `TEGRA_VAAPI_NO_VPP`, `TEGRA_VAAPI_NO_MAX_PERF` | Disable the clock boost, video processing, or the decoder's maximum-performance mode. |
 | `EGL_VISUAL_FIX_DEBUG=1` | Diagnostics from the preload library. |
 

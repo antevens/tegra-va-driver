@@ -156,7 +156,7 @@ std::shared_ptr<Memory> linear_copy(const Memory &source) {
     return copy;
 }
 bool zero_copy() {
-    static const bool enabled = std::getenv("TEGRA_VAAPI_ZERO_COPY") != nullptr;
+    static const bool enabled = !std::getenv("TEGRA_VAAPI_NO_ZERO_COPY");
     return enabled;
 }
 bool transform_surface(Memory &destination, const Memory &source) {

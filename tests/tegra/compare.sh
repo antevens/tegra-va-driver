@@ -5,8 +5,8 @@
 #   tests/tegra/compare.sh [-b build-dir] [-e] clip...
 #
 # -e exports every surface before decoding, as Chromium does (needs
-# build-dir/libexport-first.so); with TEGRA_VAAPI_ZERO_COPY=1 this tests
-# direct decoding into exported block-linear surfaces.
+# build-dir/libexport-first.so), which tests direct decoding into exported
+# block-linear surfaces.
 #
 # FFMPEG selects the ffmpeg binary (default: ffmpeg in PATH); it must have
 # VA-API support. Exit status is non-zero if any clip differs or fails.

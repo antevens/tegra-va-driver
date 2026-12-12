@@ -308,9 +308,9 @@ std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsi
                                            bool block_linear = false);
 // A pitch-linear VIC copy of block-linear storage, for CPU access.
 std::shared_ptr<Memory> linear_copy(const Memory &source);
-// TEGRA_VAAPI_ZERO_COPY: surfaces exported before decoding get block-linear
-// storage, the layout NVDEC writes and NVIDIA EGL imports, instead of a
-// pitch-linear copy.
+// Zero-copy (default; TEGRA_VAAPI_NO_ZERO_COPY disables it): surfaces exported
+// before decoding get block-linear storage, the layout NVDEC writes and NVIDIA
+// EGL imports, instead of a pitch-linear copy.
 bool zero_copy();
 // Copies (and converts layout) between NvBufSurfaces on the VIC engine, over the
 // region both share, without scaling. Returns false if either is not an NvBufSurface.

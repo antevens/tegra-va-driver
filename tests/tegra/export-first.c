@@ -2,8 +2,9 @@
 //
 // LD_PRELOAD helper for tests/tegra/compare.sh -e: exports every VA surface
 // right after it is created, before anything is decoded into it, as Chromium
-// does. With TEGRA_VAAPI_ZERO_COPY this makes FFmpeg exercise direct decoding
-// into exported surfaces, and its frame downloads the block-linear readback.
+// does. This makes FFmpeg exercise direct decoding into exported surfaces
+// (unless TEGRA_VAAPI_NO_ZERO_COPY is set), and its frame downloads the
+// block-linear readback.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <unistd.h>
