@@ -1,6 +1,6 @@
 project(
   'tegra-va-driver', 'cpp', 'c',
-  version: '0.3.1',
+  version: '0.3.2',
   meson_version: '>=0.61.0',
   license: 'MIT',
   default_options: ['cpp_std=c++17', 'warning_level=2'],
@@ -67,6 +67,7 @@ shared_library('egl-visual-fix-preload',
 executable('tegra-video-boost', 'tools/tegra-video-boost.c', install: true,
            install_dir: get_option('sbindir'))
 install_data('packaging/systemd/tegra-video-boost.service',
+             'packaging/systemd/tegra-video-boost.socket',
              install_dir: '/lib/systemd/system')
 install_data('README.md', install_dir: get_option('datadir') / 'doc' / meson.project_name())
 install_data('LICENSE', install_dir: get_option('datadir') / 'licenses' / meson.project_name())

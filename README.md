@@ -66,7 +66,9 @@ no VIC copy per picture (about 3.6 ms of a 4K 10-bit picture's 10.5 ms).
   decoder and VIC near their lowest clocks, which halves 4K playback speed.
   The driver pings this service while decoding; it raises the engines'
   minimum clocks to their maximum and restores them 3 seconds after the last
-  ping, so the boost ends with playback.
+  ping, so the boost ends with playback. Its socket is held by
+  `tegra-video-boost.socket`, so restarting the service (as package upgrades
+  do) does not disconnect browsers that are already playing.
 - **`egl-visual-fix`** (preload library) — lets Chromium-based browsers show
   hardware-decoded video on the Jetson X11 desktop with `--use-angle=gl-egl`.
   It matches the EGL configuration to the browser window's colour depth,

@@ -12,3 +12,9 @@ override_dh_auto_install:
 # NVIDIA's L4T libraries are not registered with dpkg's shlibs database.
 override_dh_shlibdeps:
 	dh_shlibdeps -- --ignore-missing-info -l/usr/lib/aarch64-linux-gnu/nvidia
+
+# The socket stays up across upgrades so running clients keep their connection
+# (restarting the service would also restart the socket it names in Also=);
+# postinst restarts the service alone onto the new binary.
+override_dh_installsystemd:
+	dh_installsystemd --no-restart-after-upgrade --no-stop-on-upgrade

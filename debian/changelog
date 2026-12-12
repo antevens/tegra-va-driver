@@ -1,3 +1,11 @@
+tegra-va-driver (0.3.2) jammy; urgency=medium
+
+  * tegra-video-boost.socket holds the boost socket (systemd socket
+    activation), so upgrading the package no longer disconnects browsers
+    that are playing video and leaves their decoder clocks at minimum.
+
+ -- Antonia Stevens <a@ant.st>  Fri, 11 Dec 2026 23:53:25 -0700
+
 tegra-va-driver (0.3.1) jammy; urgency=high
 
   * Zero-copy off by default again (TEGRA_VAAPI_ZERO_COPY=1 enables it): on

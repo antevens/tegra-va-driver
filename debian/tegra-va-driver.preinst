@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+# Before 0.3.2 the service owned its socket and runtime directory; stop it so
+# that tegra-video-boost.socket can take the path over.
+if [ "$1" = upgrade ] && dpkg --compare-versions "$2" lt 0.3.2 && [ -d /run/systemd/system ]; then
+	systemctl stop tegra-video-boost.service >/dev/null 2>&1 || true
+fi
+#DEBHELPER#
+exit 0

@@ -8,9 +8,14 @@
 // service at most twice a second while it decodes. While pings arrive, the
 // engines' minimum clock is raised to their maximum; IDLE_MS after the last
 // ping (pause, end of video, client exit or crash) it is restored.
+//
+// Under systemd the socket comes from tegra-video-boost.socket, so it outlives
+// restarts of this service (package upgrades): drivers connect to it once, at
+// initialization, and could not reconnect from inside a browser's sandbox.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -108,33 +113,47 @@ int main(void) {
     const char *path = getenv("TEGRA_VIDEO_BOOST_SOCKET");
     if (!path)
         path = "/run/tegra-video-boost/socket";
-    struct sockaddr_un address = {.sun_family = AF_UNIX};
-    if (strlen(path) >= sizeof(address.sun_path)) {
-        printf("socket path too long\n");
-        return 1;
+    int sock = -1, activated = 0;
+    // systemd socket activation (sd_listen_fds without libsystemd): fd 3.
+    const char *pid = getenv("LISTEN_PID"), *fds = getenv("LISTEN_FDS");
+    if (pid && fds && atol(pid) == (long)getpid() && atoi(fds) >= 1) {
+        sock = 3;
+        activated = 1;
+        int flags = fcntl(sock, F_GETFD);
+        if (flags >= 0)
+            fcntl(sock, F_SETFD, flags | FD_CLOEXEC);
+    } else {
+        struct sockaddr_un address = {.sun_family = AF_UNIX};
+        if (strlen(path) >= sizeof(address.sun_path)) {
+            printf("socket path too long\n");
+            return 1;
+        }
+        strcpy(address.sun_path, path);
+        char directory[sizeof(address.sun_path)];
+        strcpy(directory, path);
+        char *slash = strrchr(directory, '/');
+        if (slash && slash != directory) {
+            *slash = 0;
+            mkdir(directory, 0755);
+        }
+        unlink(path);
+        sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (sock < 0 || bind(sock, (struct sockaddr *)&address, sizeof(address))) {
+            printf("%s: %s\n", path, strerror(errno));
+            return 1;
+        }
+        chmod(path, 0666); // Pings carry no data; any local client may send them.
     }
-    strcpy(address.sun_path, path);
-    char directory[sizeof(address.sun_path)];
-    strcpy(directory, path);
-    char *slash = strrchr(directory, '/');
-    if (slash && slash != directory) {
-        *slash = 0;
-        mkdir(directory, 0755);
-    }
-    unlink(path);
-    int sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (sock < 0 || bind(sock, (struct sockaddr *)&address, sizeof(address))) {
-        printf("%s: %s\n", path, strerror(errno));
-        return 1;
-    }
-    chmod(path, 0666); // Pings carry no data; any local client may send them.
+    unsetenv("LISTEN_PID");
+    unsetenv("LISTEN_FDS");
+    unsetenv("LISTEN_FDNAMES");
     struct sigaction action = {.sa_handler = on_signal};
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
     printf("watching");
     for (int i = 0; i < device_count; i++)
         printf(" %s", strrchr(devices[i].path, '/') + 1);
-    printf(" on %s\n", path);
+    printf(" on %s%s\n", path, activated ? " (socket activation)" : "");
 
     long long last = 0;
     while (!stop) {
@@ -158,7 +177,10 @@ int main(void) {
         }
     }
     set_boost(0);
-    close(sock);
-    unlink(path);
+    // An activated socket belongs to systemd and stays bound for the clients.
+    if (!activated) {
+        close(sock);
+        unlink(path);
+    }
     return 0;
 }
