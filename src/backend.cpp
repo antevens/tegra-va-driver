@@ -185,6 +185,8 @@ static std::shared_ptr<Memory> allocate_undecoded_surface(VADriverContextP ctx, 
     // If exported before decode, keep this allocation for the surface's
     // lifetime. A consumer may keep its fd without calling export again.
     check(ctx->drm_state, "surface allocation requires a DRM display");
+    if (zero_copy() && !is_rgb(s.fourcc))
+        return allocate_nvsurface(s.width, s.height, s.fourcc, true);
     int fd = static_cast<drm_state *>(ctx->drm_state)->fd;
     return allocate_surface(fd, s.width, s.height, s.fourcc);
 }
@@ -779,12 +781,12 @@ API(
         } else if (is_hevc(c->profile)) {
             auto next_state = c->hevc;
             auto bytes = hevc_bitstream(c->internal_profile, c->hevc_picture, next_state);
-            c->decoder->submit(bytes, target);
+            c->decoder->submit(bytes, target, hevc_irap(c->hevc_picture));
             c->hevc = std::move(next_state);
         } else {
             auto next_state = c->h264;
             auto bytes = h264_bitstream(c->profile, c->picture, next_state);
-            c->decoder->submit(bytes, target);
+            c->decoder->submit(bytes, target, h264_intra(c->picture));
             c->h264 = std::move(next_state);
         }
         // Chromium's cached NativePixmap output does not call vaSyncSurface
@@ -828,7 +830,17 @@ API(
     check(image, "null derived image", VA_STATUS_ERROR_INVALID_PARAMETER);
     auto s = surface(d, id); synchronize(d, s);
     check(!s->acquired_handles, "surface handle acquired", VA_STATUS_ERROR_SURFACE_BUSY);
-    if (!s->memory) s->memory = allocate_undecoded_surface(ctx, *s); auto m = s->memory;
+    // Tiled storage cannot be mapped: clients fall back to vaCreateImage and
+    // vaGetImage, which read a linear copy. Expected, so not reported as an error.
+    if (s->memory && s->memory->block_linear) {
+        trace("surface=%#x is block-linear: not derivable", id);
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    if (!s->memory) {
+        check(ctx->drm_state, "surface allocation requires a DRM display");
+        s->memory = allocate_surface(static_cast<drm_state *>(ctx->drm_state)->fd, s->width,
+                                     s->height, s->fourcc);
+    } auto m = s->memory;
     VAImage result{}; result.image_id = d.next_id++; result.buf = d.next_id++;
     result.format = image_format(m->fourcc); result.width = s->width; result.height = s->height;
     result.data_size = m->size; result.num_planes = is_rgb(m->fourcc) ? 1 : 2;
@@ -862,7 +874,9 @@ API(
               ? s->fourcc == image.format.fourcc
               : (s->fourcc == VA_FOURCC_P010) == (image.format.fourcc == VA_FOURCC_P010),
           "image bit depth conversion unsupported", VA_STATUS_ERROR_INVALID_IMAGE_FORMAT);
-    if (!s->memory) s->memory = allocate_undecoded_surface(ctx, *s); auto m = s->memory;
+    if (!s->memory) s->memory = allocate_undecoded_surface(ctx, *s); auto stored = s->memory;
+    // Tiled storage: upload into a linear copy, which VIC converts back.
+    auto m = stored->block_linear ? linear_copy(*stored) : stored;
     auto source_buffer = buffer(d, image.buf); ImageMapping source(source_buffer);
     auto destination_buffer = std::make_shared<Buffer>(); destination_buffer->parent = s;
     destination_buffer->memory = m; ++s->derived_images;
@@ -891,7 +905,10 @@ API(
                 sw * bytes);
         }
     } destination.finish();
-    source.finish(); return VA_STATUS_SUCCESS;)
+    source.finish(); if (m != stored) {
+        check(transform_surface(*stored, *m), "VIC layout conversion failed",
+              VA_STATUS_ERROR_OPERATION_FAILED);
+    } return VA_STATUS_SUCCESS;)
 API(acquire_buffer_handle, (VADriverContextP ctx, VABufferID id, VABufferInfo *info),
     check(info, "null buffer handle info", VA_STATUS_ERROR_INVALID_PARAMETER);
     auto b = buffer(d, id);
@@ -929,7 +946,7 @@ API(
         std::memset(destination.data, 0, image.data_size);
         destination.finish();
         return VA_STATUS_SUCCESS;
-    } auto m = s->memory;
+    } auto m = s->memory->block_linear ? linear_copy(*s->memory) : s->memory;
     check((is_rgb(m->fourcc) || is_rgb(image.format.fourcc))
               ? m->fourcc == image.format.fourcc
               : (m->fourcc == VA_FOURCC_P010) == (image.format.fourcc == VA_FOURCC_P010),
@@ -983,7 +1000,7 @@ API(
         s->persistent_export = true;
     } desc.objects[0]
                                                                 .size = m->size;
-    desc.objects[0].drm_format_modifier = DRM_FORMAT_MOD_LINEAR; if (is_rgb(m->fourcc)) {
+    desc.objects[0].drm_format_modifier = m->modifier; if (is_rgb(m->fourcc)) {
         desc.num_layers = 1;
         desc.layers[0].drm_format =
             is_bgra_order(m->fourcc) ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR8888;

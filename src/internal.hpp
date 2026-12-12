@@ -74,6 +74,10 @@ struct Memory {
     // boundary (Mesa's freedreno does for linear NV12).
     unsigned chroma_skew = 0;
     bool queued = false;
+    // Block-linear (tiled) NvBufSurface storage: GPU and VIC access only, never
+    // mapped for CPU access. Exported with its NVIDIA DRM format modifier.
+    bool block_linear = false;
+    uint64_t modifier = 0; // DRM_FORMAT_MOD_LINEAR
     // Frees storage that is not a plain DMA-BUF fd and munmap() mapping, such as
     // an NvBufSurface (which owns its fd) or a libnvv4l2 OUTPUT mapping.
     std::function<void(Memory &)> release;
@@ -210,6 +214,10 @@ std::vector<uint8_t> vp9_bitstream(VAProfile profile, const Vp9Picture &picture)
 std::vector<uint8_t> h264_bitstream(VAProfile profile, const Picture &picture, H264State &state);
 std::vector<uint8_t> hevc_bitstream(VAProfile profile, const HevcPicture &picture,
                                     HevcState &state);
+// Intra (H.264) and random-access (HEVC IRAP) pictures, where a client may
+// have reset its reference list.
+bool h264_intra(const Picture &picture);
+bool hevc_irap(const HevcPicture &picture);
 
 inline unsigned capture_pool_size(unsigned preferred, unsigned minimum, size_t buffer_size) {
     check(minimum && minimum <= 64 && buffer_size, "invalid CAPTURE requirements");
@@ -246,6 +254,26 @@ class Decoder {
     std::vector<std::shared_ptr<Memory>> frames_;
     unsigned frame_width_ = 0, frame_height_ = 0;
     std::shared_ptr<Memory> acquire_frame();
+    // Direct decoding (zero-copy, H.264/HEVC): NVDEC writes straight into the
+    // block-linear storage of a surface exported before decoding. One CAPTURE
+    // buffer is queued per submitted picture, in submission order (DISABLE_DPB
+    // returns pictures in that order); capture_ holds the memory bound to each
+    // CAPTURE slot and private_ the session's own buffers, used for pictures
+    // whose surface cannot be written directly. A picture that lands in another
+    // buffer is copied by VIC as usual.
+    // Chosen per session when CAPTURE is set up: only clients that export
+    // every surface before decoding (Chromium) decode directly. NVDEC does not
+    // consume CAPTURE buffers in queue order, so the two modes cannot mix.
+    bool direct_candidate_ = false, direct_ = false;
+    std::vector<std::shared_ptr<Memory>> private_;
+    // libnvv4l2 binds a DMA-BUF to a CAPTURE slot on its first QBUF, so each
+    // buffer keeps a slot of its own: slots_ maps storage to its slot.
+    std::map<const Memory *, unsigned> slots_;
+    unsigned slot_count_ = 0;
+    uint64_t direct_hits_ = 0, direct_copies_ = 0;
+    bool direct_target(const Surface &surface) const;
+    std::shared_ptr<Memory> free_private();
+    void queue_capture(const std::shared_ptr<Memory> &memory);
     void open_session();
     void close_session();
     void allocate_output(unsigned count);
@@ -262,7 +290,10 @@ class Decoder {
     Decoder(const std::string &device, unsigned width, unsigned height, unsigned surfaces,
             VAProfile profile, unsigned rt_format, int render_fd);
     ~Decoder();
-    void submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Surface> &surface);
+    // keyframe: an intra/random-access picture, which may follow a client-side
+    // reset (seek) of the reference list.
+    void submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Surface> &surface,
+                bool keyframe = false);
     void sync(const std::shared_ptr<Surface> &surface);
     void finish();
     void refresh();
@@ -275,6 +306,12 @@ std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned
 // maps; NVDEC itself only writes block-linear surfaces.
 std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsigned fourcc,
                                            bool block_linear = false);
+// A pitch-linear VIC copy of block-linear storage, for CPU access.
+std::shared_ptr<Memory> linear_copy(const Memory &source);
+// TEGRA_VAAPI_ZERO_COPY: surfaces exported before decoding get block-linear
+// storage, the layout NVDEC writes and NVIDIA EGL imports, instead of a
+// pitch-linear copy.
+bool zero_copy();
 // Copies (and converts layout) between NvBufSurfaces on the VIC engine, over the
 // region both share, without scaling. Returns false if either is not an NvBufSurface.
 bool transform_surface(Memory &destination, const Memory &source);

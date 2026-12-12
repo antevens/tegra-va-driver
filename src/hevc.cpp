@@ -417,6 +417,12 @@ void cache(std::vector<uint8_t> &out, std::vector<uint8_t> &previous, Bits &b, u
 }
 } // namespace
 
+bool hevc_irap(const HevcPicture &pic) {
+    if (pic.slices.empty() || pic.slices.front().bytes.size() < 2)
+        return false;
+    unsigned type = (pic.slices.front().bytes[0] >> 1) & 63;
+    return type >= 16 && type <= 21;
+}
 std::vector<uint8_t> hevc_bitstream(VAProfile profile, const HevcPicture &pic, HevcState &state) {
     check(pic.has_params && !pic.slices.empty() && pic.pending_slices.empty(),
           "HEVC picture missing parameters or slices", invalid);

@@ -183,6 +183,19 @@ void matrix(Bits &b, const uint8_t *values, const unsigned *scan, unsigned n) {
 }
 } // namespace
 
+bool h264_intra(const Picture &pic) {
+    if (pic.slices.empty())
+        return false;
+    for (const auto &slice : pic.slices) {
+        if (slice.bytes.empty())
+            return false;
+        Reader r(slice.bytes);
+        r.ue();
+        if (r.ue() % 5 != 2)
+            return false;
+    }
+    return true;
+}
 std::vector<uint8_t> h264_bitstream(VAProfile profile, const Picture &pic, H264State &state) {
     check(pic.has_params && !pic.slices.empty() && pic.pending_slices.empty(),
           "H264 picture missing parameters or slices", VA_STATUS_ERROR_INVALID_BUFFER);

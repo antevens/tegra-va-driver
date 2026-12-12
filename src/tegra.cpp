@@ -55,14 +55,23 @@ std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsi
     m->stride = planes.pitch[0];
     m->storage_height = rgb ? height : planes.offset[1] / planes.pitch[0];
     m->chroma_skew = rgb ? 0 : planes.offset[1] % planes.pitch[0];
+    m->block_linear = block_linear;
+    if (block_linear) {
+        m->modifier = buffer.paramex ? buffer.paramex->planeParamsex.drmModifier[0] : 0;
+        if (!m->modifier) {
+            NvBufSurfaceDestroy(surface);
+            throw Error(VA_STATUS_ERROR_ALLOCATION_FAILED, "block-linear surface has no modifier");
+        }
+    }
     // The NvBufSurface owns the fd; NvBufSurfaceFromFd() only knows the original.
     m->release = [surface](Memory &self) {
         if (self.mapping)
             munmap(self.mapping, self.size);
         NvBufSurfaceDestroy(surface);
     };
-    trace("allocated NvBufSurface %ux%u fourcc=%#x %s pitch=%u size=%zu fd=%d", width, height,
-          fourcc, block_linear ? "block-linear" : "pitch-linear", m->stride, m->size, m->fd);
+    trace("allocated NvBufSurface %ux%u fourcc=%#x %s pitch=%u size=%zu fd=%d modifier=%#llx",
+          width, height, fourcc, block_linear ? "block-linear" : "pitch-linear", m->stride, m->size,
+          m->fd, (unsigned long long)m->modifier);
     return m;
 }
 void wrap_nvsurface(Memory &memory) {
@@ -139,6 +148,16 @@ void vic_session() {
     check(NvBufSurfTransformSetSessionParams(&config) == NvBufSurfTransformError_Success,
           "VIC session setup failed");
     session = true;
+}
+std::shared_ptr<Memory> linear_copy(const Memory &source) {
+    auto copy = allocate_nvsurface(source.width, source.height, source.fourcc);
+    check(transform_surface(*copy, source), "VIC layout conversion failed",
+          VA_STATUS_ERROR_OPERATION_FAILED);
+    return copy;
+}
+bool zero_copy() {
+    static const bool enabled = std::getenv("TEGRA_VAAPI_ZERO_COPY") != nullptr;
+    return enabled;
 }
 bool transform_surface(Memory &destination, const Memory &source) {
     auto *src = static_cast<NvBufSurface *>(source.nvsurface);

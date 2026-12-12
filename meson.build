@@ -71,6 +71,10 @@ install_data('packaging/systemd/tegra-video-boost.service',
 install_data('README.md', install_dir: get_option('datadir') / 'doc' / meson.project_name())
 install_data('LICENSE', install_dir: get_option('datadir') / 'licenses' / meson.project_name())
 
+# Test helper (not installed): see tests/tegra/compare.sh -e.
+shared_library('export-first', 'tests/tegra/export-first.c', dependencies: [va, dl],
+  install: false)
+
 formatter = find_program('clang-format', required: false)
 if formatter.found()
   run_target('format', command: [formatter, '-i', '--style=file', sources, headers])

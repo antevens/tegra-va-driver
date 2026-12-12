@@ -37,6 +37,22 @@ decode in hardware.
 - If a client waits on a picture while nothing new is submitted, the session
   is drained and reopened on the next picture.
 
+### Zero-copy (experimental, `TEGRA_VAAPI_ZERO_COPY=1`)
+
+Surfaces exported before decoding (as Chromium does) get block-linear storage,
+exported with its NVIDIA DRM format modifier, which NVIDIA EGL imports
+directly. For H.264 and HEVC, NVDEC then decodes straight into that storage:
+no VIC copy per picture (about 3.6 ms of a 4K 10-bit picture's 10.5 ms).
+
+- A session decodes directly only if its first picture targets such a
+  surface; other clients keep the normal path.
+- Keyframes still decode into private storage and are copied: after a seek
+  the client may reuse a surface whose picture NVDEC still references, and
+  NVDEC will not write a buffer it references.
+- VP9 and AV1 are copied (tiled to tiled) as before.
+- Block-linear surfaces cannot be mapped: `vaDeriveImage` fails, and
+  `vaGetImage`/`vaPutImage` go through a linear VIC copy.
+
 ## Components
 
 - **`tegra_drv_video.so`** — the VA-API driver.
@@ -70,6 +86,16 @@ sudo meson install -C build
 
 Or build the Debian package with `dpkg-buildpackage -b`.
 
+## Testing
+
+```sh
+tests/tegra/compare.sh -b build clip...      # bit-exact against FFmpeg's software decoders
+TEGRA_VAAPI_ZERO_COPY=1 tests/tegra/compare.sh -b build -e clip...
+```
+
+`-e` exports every surface before decoding, as Chromium does, which tests
+direct decoding.
+
 ## Usage
 
 ```sh
@@ -96,6 +122,7 @@ crashes while hardware video is displayed.
 | `TEGRA_VAAPI_DEBUG=1` | Diagnostics, including per-picture decode latency. |
 | `TEGRA_VAAPI_DEVICE` | Decoder device (default `/dev/nvhost-nvdec`, then `/dev/v4l2-nvdec`). |
 | `TEGRA_VAAPI_DUMP=file` | Write the reconstructed bitstream to a file. |
+| `TEGRA_VAAPI_ZERO_COPY=1` | Block-linear exports and direct decoding (experimental, see above). |
 | `TEGRA_VAAPI_NO_BOOST`, `TEGRA_VAAPI_NO_VPP`, `TEGRA_VAAPI_NO_MAX_PERF` | Disable the clock boost, video processing, or the decoder's maximum-performance mode. |
 | `EGL_VISUAL_FIX_DEBUG=1` | Diagnostics from the preload library. |
 

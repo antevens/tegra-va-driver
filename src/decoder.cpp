@@ -176,6 +176,9 @@ Decoder::Decoder(const std::string &device, unsigned width, unsigned height, uns
     }
 }
 Decoder::~Decoder() {
+    if (direct_)
+        trace("direct decoding: %llu pictures decoded in place, %llu copied",
+              (unsigned long long)direct_hits_, (unsigned long long)direct_copies_);
     fail(VA_STATUS_ERROR_DECODING_ERROR);
     if (dump_)
         fclose(dump_);
@@ -224,6 +227,8 @@ void Decoder::open_session() {
         checked(fd_, VIDIOC_STREAMON, &type, "STREAMON OUTPUT");
         output_on_ = true;
         last_ = drained_ = capture_on_ = source_change_ = false;
+        direct_candidate_ = zero_copy() && (is_h264(profile_) || is_hevc(profile_));
+        direct_ = false;
         trace("NVDEC session %s %ux%u output-buffers=%zu", device_.c_str(), width_, height_,
               output_.size());
     } catch (...) {
@@ -241,9 +246,14 @@ void Decoder::close_session() {
             call(fd_, VIDIOC_STREAMOFF, &type);
     }
     // OUTPUT mappings and block-linear CAPTURE buffers belong to the session;
-    // pitch-linear frames are independent and may outlive it.
+    // pitch-linear frames and surface storage bound to CAPTURE slots are
+    // independent and may outlive it (STREAMOFF returned them).
+    for (auto &m : capture_)
+        if (m)
+            m->queued = false;
     output_.clear();
     capture_.clear();
+    private_.clear();
     if (fd_ >= 0)
         v4l2_close(fd_);
     fd_ = -1;
@@ -304,8 +314,14 @@ void Decoder::configure_capture() {
     checked(fd_, VIDIOC_G_CTRL, &minimum, "G_CTRL minimum capture buffers");
     // NVDEC writes block-linear buffers private to this session; VIC converts
     // each picture into a pitch-linear frame for the client, and the CAPTURE
-    // buffer returns to the decoder (which keeps its own references).
+    // buffer returns to the decoder. NVDEC keeps reference pictures in these
+    // buffers and skips a queued buffer whose picture it still references.
     auto first = allocate_nvsurface(width, height, fourcc, true);
+    frame_width_ = width;
+    frame_height_ = height;
+    direct_ = direct_candidate_ && !pending_.empty() && direct_target(*pending_.begin()->second);
+    if (direct_)
+        trace("direct decoding into exported surfaces");
     unsigned count = capture_pool_size(std::max(1, minimum.value) + 4,
                                        std::max(1, minimum.value), first->size);
     trace("CAPTURE pool target=%u decoder-min=%d bytes-per-buffer=%zu", count, minimum.value,
@@ -316,19 +332,33 @@ void Decoder::configure_capture() {
     v4l2_requestbuffers req{};
     req.type = CAPTURE;
     req.memory = V4L2_MEMORY_DMABUF;
-    req.count = count;
+    // Direct decoding gives every surface buffer its own slot: request them all.
+    req.count = direct_ ? 64 : count;
     checked(fd_, VIDIOC_REQBUFS, &req, "REQBUFS CAPTURE");
     check(req.count >= count && req.count <= 64, "CAPTURE pool too small",
           VA_STATUS_ERROR_ALLOCATION_FAILED);
+    slot_count_ = req.count;
+    slots_.clear();
     frame_width_ = width;
     frame_height_ = height;
-    for (unsigned i = 0; i < req.count; ++i) {
+    for (unsigned i = 0; i < (direct_ ? count : req.count); ++i) {
         auto m = i ? allocate_nvsurface(width, height, fourcc, true) : first;
         m->origin = MemoryOrigin::Session;
         m->index = i;
         capture_.push_back(m);
     }
-    requeue();
+    if (direct_) {
+        // Pictures submitted before CAPTURE existed decode into private buffers;
+        // later ones each queue their own target as they are submitted.
+        private_ = capture_;
+        for (unsigned i = 0; i < private_.size(); ++i)
+            slots_[private_[i].get()] = i;
+        capture_.resize(slot_count_);
+        for (size_t i = 0; i < pending_.size(); ++i)
+            queue_capture(free_private());
+    } else {
+        requeue();
+    }
     unsigned type = CAPTURE;
     checked(fd_, VIDIOC_STREAMON, &type, "STREAMON CAPTURE");
     capture_on_ = true;
@@ -353,9 +383,61 @@ std::shared_ptr<Memory> Decoder::acquire_frame() {
     trace("frame pool grown to %zu", frames_.size());
     return f;
 }
+bool Decoder::direct_target(const Surface &surface) const {
+    const auto &m = surface.memory;
+    return surface.persistent_export && m && m->block_linear &&
+           m->origin == MemoryOrigin::NvSurface && !m->queued && m->fourcc == fourcc_ &&
+           m->width == frame_width_ && m->height == frame_height_;
+}
+std::shared_ptr<Memory> Decoder::free_private() {
+    // NVDEC keeps reference pictures in CAPTURE buffers and will not write a
+    // buffer whose picture it still references; with one buffer queued it
+    // would stall. Take the least recently used buffer (private_ is kept in
+    // that order): it held a picture many private decodes ago.
+    for (auto it = private_.begin(); it != private_.end(); ++it)
+        if (!(*it)->queued) {
+            auto m = *it;
+            private_.erase(it);
+            private_.push_back(m);
+            return m;
+        }
+    auto m = allocate_nvsurface(frame_width_, frame_height_, fourcc_, true);
+    m->origin = MemoryOrigin::Session;
+    private_.push_back(m);
+    trace("direct decoding: private CAPTURE buffers grown to %zu", private_.size());
+    return m;
+}
+void Decoder::queue_capture(const std::shared_ptr<Memory> &memory) {
+    auto found = slots_.find(memory.get());
+    unsigned index;
+    if (found != slots_.end()) {
+        index = found->second;
+    } else {
+        // A new buffer takes an unused slot, or the slot of a buffer nothing
+        // else holds any more (a destroyed surface's).
+        index = 0;
+        while (index < capture_.size() && capture_[index] &&
+               (capture_[index]->queued || capture_[index].use_count() > 1 ||
+                capture_[index]->origin == MemoryOrigin::Session))
+            ++index;
+        check(index < capture_.size(), "no free CAPTURE slot", VA_STATUS_ERROR_ALLOCATION_FAILED);
+        if (capture_[index])
+            slots_.erase(capture_[index].get());
+        slots_[memory.get()] = index;
+    }
+    check(!memory->queued, "CAPTURE buffer already queued");
+    QueueBuffer q(CAPTURE, V4L2_MEMORY_DMABUF, num_capture_planes_, index);
+    for (unsigned i = 0; i < num_capture_planes_; ++i)
+        q.planes[i].m.fd = memory->fd;
+    checked(fd_, VIDIOC_QBUF, &q.buffer, "QBUF CAPTURE");
+    capture_[index] = memory;
+    memory->queued = true;
+    trace("queued CAPTURE slot=%u %s", index,
+          memory->origin == MemoryOrigin::Session ? "private" : "surface");
+}
 void Decoder::requeue() {
-    if (last_)
-        return;
+    if (last_ || (direct_ && capture_on_))
+        return; // Direct decoding queues CAPTURE buffers as pictures are submitted.
     for (auto &m : capture_) {
         if (m->queued || m.use_count() != 1)
             continue;
@@ -379,7 +461,13 @@ void Decoder::recover_picture(uint64_t token) {
                           ? surface->memory
                           : allocate_surface(render_fd_, surface->width, surface->height, fourcc_);
         check(bool(memory), "persistent surface lost its storage");
-        fill_neutral_surface(*memory, surface->width, surface->height);
+        if (memory->block_linear) {
+            auto linear = allocate_nvsurface(memory->width, memory->height, memory->fourcc);
+            fill_neutral_surface(*linear, surface->width, surface->height);
+            check(transform_surface(*memory, *linear), "VIC layout conversion failed");
+        } else {
+            fill_neutral_surface(*memory, surface->width, surface->height);
+        }
         surface->memory = memory;
         surface->status = VA_STATUS_SUCCESS;
         std::fprintf(stderr, "tegra-vaapi: replaced damaged picture token=%llu with neutral gray\n",
@@ -405,7 +493,14 @@ void Decoder::complete(std::map<uint64_t, std::shared_ptr<Surface>>::iterator it
             // Keep the fd/offset/pitch which the client already imported.
             // VIC writes it directly unless it is foreign (non-NvBufSurface).
             check(bool(surface->memory), "persistent export lost its storage");
-            if (!transform_surface(*surface->memory, *capture)) {
+            if (surface->memory == capture) {
+                ++direct_hits_; // NVDEC decoded straight into the surface.
+            } else if (direct_ && capture->origin != MemoryOrigin::Session) {
+                ++direct_copies_;
+                trace("direct decoding: token=%llu landed in another surface's buffer",
+                      (unsigned long long)token);
+                check(transform_surface(*surface->memory, *capture), "VIC transform failed");
+            } else if (!transform_surface(*surface->memory, *capture)) {
                 auto frame = acquire_frame();
                 check(transform_surface(*frame, *capture), "VIC transform failed");
                 copier_.copy(surface->memory, frame, surface->width, surface->height);
@@ -533,6 +628,8 @@ void Decoder::drain() {
         check(!expired(start), "OUTPUT queue timeout", VA_STATUS_ERROR_TIMEDOUT);
         pump(1);
     }
+    if (direct_)
+        queue_capture(free_private());
     QueueBuffer q(OUTPUT, V4L2_MEMORY_MMAP, 1, slot->index);
     q.planes[0].bytesused = 0;
     checked(fd_, VIDIOC_QBUF, &q.buffer, "QBUF OUTPUT (end of stream)");
@@ -549,7 +646,8 @@ void Decoder::drain() {
     close_session();
     trace("drained");
 }
-void Decoder::submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Surface> &surface) {
+void Decoder::submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Surface> &surface,
+                     bool keyframe) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (fd_ < 0) {
         check(failure_ == VA_STATUS_SUCCESS, "decoder session has failed", failure_);
@@ -582,6 +680,19 @@ void Decoder::submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Su
     if (dump_) {
         fwrite(bytes.data(), 1, bytes.size(), dump_);
         fflush(dump_);
+    }
+    if (direct_ && capture_on_ && !last_) {
+        // After a seek the client may reuse, for the keyframe, a surface whose
+        // previous picture NVDEC still holds as a reference until it has
+        // decoded that keyframe; NVDEC then never writes the buffer. Decode
+        // keyframes into private storage and copy them instead.
+        bool target = !keyframe && direct_target(*surface);
+        if (!target && !keyframe && surface->memory)
+            trace("direct decoding: surface not writable in place (persistent=%d tiled=%d "
+                  "queued=%d %ux%u)",
+                  surface->persistent_export, surface->memory->block_linear,
+                  surface->memory->queued, surface->memory->width, surface->memory->height);
+        queue_capture(target ? surface->memory : free_private());
     }
     uint64_t token = next_token_;
     QueueBuffer q(OUTPUT, V4L2_MEMORY_MMAP, 1, slot->index);
