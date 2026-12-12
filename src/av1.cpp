@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "internal.hpp"
 
-namespace irisva {
+namespace tegrava {
 namespace {
-// VA provides parsed picture parameters and raw tiles, but Iris expects OBUs.
+// VA provides parsed picture parameters and raw tiles, but the decoder expects OBUs.
 // The reference map below bridges VA surfaces and the firmware's eight slots.
 constexpr VAStatus invalid = VA_STATUS_ERROR_INVALID_BUFFER;
 constexpr unsigned key_frame = 0, inter_frame = 1, intra_only = 2, switch_frame = 3;
@@ -631,4 +631,4 @@ std::vector<uint8_t> av1_bitstream(const Av1Picture &picture, Av1State &state, u
           out.size());
     return out;
 }
-} // namespace irisva
+} // namespace tegrava

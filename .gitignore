@@ -25,7 +25,7 @@ __pycache__/
 # Debian packaging artifacts.
 /obj-*/
 /debian/.debhelper/
-/debian/qcom-va-driver/
+/debian/tegra-va-driver/
 /debian/*.debhelper
 /debian/*.substvars
 /debian/files

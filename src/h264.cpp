@@ -2,7 +2,7 @@
 #include "internal.hpp"
 #include <limits>
 
-namespace irisva {
+namespace tegrava {
 namespace {
 class Bits {
     std::vector<uint8_t> bytes_;
@@ -188,10 +188,10 @@ std::vector<uint8_t> h264_bitstream(VAProfile profile, const Picture &pic, H264S
           "H264 picture missing parameters or slices", VA_STATUS_ERROR_INVALID_BUFFER);
     if (!state.started) {
         // A context created mid-GOP can receive dependent pictures before a
-        // random-access point. Iris consumes them without producing CAPTURE
+        // random-access point. the decoder consumes them without producing CAPTURE
         // buffers, eventually exhausting the surface pool. Reject them until an
         // intra picture instead: an IDR, or an open-GOP/recovery-point I picture,
-        // which Iris starts from like an HEVC CRA.
+        // which the decoder starts from like an HEVC CRA.
         bool intra = true;
         for (const auto &slice : pic.slices) {
             check(!slice.bytes.empty(), "invalid H264 slice NAL", VA_STATUS_ERROR_INVALID_BUFFER);
@@ -207,7 +207,7 @@ std::vector<uint8_t> h264_bitstream(VAProfile profile, const Picture &pic, H264S
     const auto &f = p.pic_fields.bits;
     check(s.chroma_format_idc == 1 && !p.bit_depth_luma_minus8 && !p.bit_depth_chroma_minus8,
           "only H264 8-bit 4:2:0 is supported", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
-    check(s.frame_mbs_only_flag, "Iris currently rejects interlaced H264 sequences",
+    check(s.frame_mbs_only_flag, "interlaced H.264 is not supported",
           VA_STATUS_ERROR_UNIMPLEMENTED);
     check(s.log2_max_frame_num_minus4 <= 12 && s.pic_order_cnt_type <= 2 &&
               (s.pic_order_cnt_type != 0 || s.log2_max_pic_order_cnt_lsb_minus4 <= 12) &&
@@ -355,4 +355,4 @@ std::vector<uint8_t> h264_bitstream(VAProfile profile, const Picture &pic, H264S
     state.started = true;
     return out;
 }
-} // namespace irisva
+} // namespace tegrava

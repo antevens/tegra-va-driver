@@ -101,5 +101,4 @@ crashes while hardware video is displayed.
 
 ## License
 
-[MIT](LICENSE). The Qualcomm kernel patches in `patches/`, kept from upstream,
-are GPL-2.0-only and not used on Tegra.
+[MIT](LICENSE).

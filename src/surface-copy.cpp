@@ -6,7 +6,7 @@
 #include <unistd.h>
 #include <cerrno>
 
-namespace irisva {
+namespace tegrava {
 void wait_surface_access(const Memory &memory, short events) {
     auto start = std::chrono::steady_clock::now();
     pollfd fence{memory.fd, events, 0};
@@ -68,7 +68,7 @@ void validate(const Memory &m, unsigned width, unsigned height, unsigned bytes) 
 void fill_neutral_surface(Memory &memory, unsigned width, unsigned height) {
     check(memory.fourcc == VA_FOURCC_NV12 || memory.fourcc == VA_FOURCC_P010,
           "unsupported replacement surface format", VA_STATUS_ERROR_INVALID_IMAGE_FORMAT);
-    check(memory.origin != MemoryOrigin::Iris, "cannot overwrite decoder reference storage");
+    check(memory.origin != MemoryOrigin::Session, "cannot overwrite decoder reference storage");
     unsigned bytes = memory.fourcc == VA_FOURCC_P010 ? 2 : 1;
     validate(memory, width, height, bytes);
     auto *data = memory.map();
@@ -123,4 +123,4 @@ void copy_surface(Memory &destination, Memory &source, unsigned width, unsigned 
               source.fourcc, source.index, (long long)us);
     }
 }
-} // namespace irisva
+} // namespace tegrava

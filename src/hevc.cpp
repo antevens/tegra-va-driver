@@ -2,7 +2,7 @@
 #include "internal.hpp"
 #include <set>
 
-namespace irisva {
+namespace tegrava {
 namespace {
 constexpr VAStatus invalid = VA_STATUS_ERROR_INVALID_BUFFER;
 unsigned ceil_log2(unsigned n) {
@@ -424,7 +424,7 @@ std::vector<uint8_t> hevc_bitstream(VAProfile profile, const HevcPicture &pic, H
     unsigned type = (pic.slices.front().bytes[0] >> 1) & 63;
     if (!state.started) {
         // Kodi can recreate the VA context mid-GOP when switching/refreshing a
-        // stream. Iris consumes dependent pictures before the first IRAP without
+        // stream. the decoder consumes dependent pictures before the first IRAP without
         // producing CAPTURE buffers. Reject them before queuing anything, so the
         // caller can discard the pictures and advance to BLA/IDR/CRA instead of
         // filling its surface pool with requests which will never complete.
@@ -578,4 +578,4 @@ std::vector<uint8_t> hevc_bitstream(VAProfile profile, const HevcPicture &pic, H
     state.started = true;
     return out;
 }
-} // namespace irisva
+} // namespace tegrava

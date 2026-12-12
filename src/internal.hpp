@@ -26,7 +26,7 @@
 #include <type_traits>
 #include <functional>
 
-namespace irisva {
+namespace tegrava {
 inline bool is_rgb(unsigned fourcc) {
     return fourcc == VA_FOURCC_BGRA || fourcc == VA_FOURCC_RGBA || fourcc == VA_FOURCC_ARGB;
 }
@@ -58,9 +58,9 @@ template <class... A> void trace(const char *f, A... a) {
         std::fprintf(stderr, "\n");
     }
 }
-// Iris: decoder session storage (V4L2 OUTPUT/CAPTURE buffers), never exported.
+// Session: decoder session storage (V4L2 OUTPUT/CAPTURE buffers), never exported.
 // NvSurface: an independent NvBufSurface allocation owned by this driver.
-enum class MemoryOrigin { Unknown, MsmWriteCombined, MsmCoherent, DmaHeap, Imported, Iris, NvSurface };
+enum class MemoryOrigin { Unknown, Imported, Session, NvSurface };
 struct Memory {
     MemoryOrigin origin = MemoryOrigin::Unknown;
     int fd = -1;
@@ -74,8 +74,6 @@ struct Memory {
     // boundary (Mesa's freedreno does for linear NV12).
     unsigned chroma_skew = 0;
     bool queued = false;
-    std::shared_ptr<void> vpp_registration;
-    std::shared_ptr<void> vulkan_registration;
     // Frees storage that is not a plain DMA-BUF fd and munmap() mapping, such as
     // an NvBufSurface (which owns its fd) or a libnvv4l2 OUTPUT mapping.
     std::function<void(Memory &)> release;
@@ -90,7 +88,7 @@ struct Memory {
 };
 class Decoder;
 class SurfaceCopier {
-    // Calls are serialized by the owning decoder or encoder, including lazy setup.
+    // Calls are serialized by the owning decoder, including lazy setup.
     struct Impl;
     // Borrowed VA display fd; duplicated when GPU copying is first used.
     [[maybe_unused]] int render_fd_;
@@ -102,14 +100,7 @@ class SurfaceCopier {
     void copy(const std::shared_ptr<Memory> &destination, const std::shared_ptr<Memory> &source,
               unsigned width, unsigned height);
 };
-class Encoder;
-struct EncodeTask {
-    std::weak_ptr<Encoder> encoder;
-    bool pending = true;
-    VAStatus status = VA_STATUS_SUCCESS;
-};
 struct Surface {
-    std::shared_ptr<EncodeTask> encode_task;
     unsigned width, height, fourcc = VA_FOURCC_NV12;
     unsigned allocation_count = 1;
     std::shared_ptr<Memory> memory;
@@ -123,7 +114,6 @@ struct Surface {
     unsigned derived_images = 0, mapped_images = 0, acquired_handles = 0;
 };
 struct Buffer {
-    std::shared_ptr<EncodeTask> encode_task;
     VABufferType type;
     unsigned element_size = 0, elements = 0;
     std::vector<uint8_t> data;
@@ -131,8 +121,6 @@ struct Buffer {
     std::shared_ptr<Memory> memory;
     int acquired_fd = -1;
     bool mapped = false;
-    VACodedBufferSegment coded{};
-    bool coded_ready = false, coded_mapped = false;
     uint32_t context_id = VA_INVALID_ID;
     ~Buffer();
     uint8_t *map();
@@ -225,7 +213,7 @@ std::vector<uint8_t> hevc_bitstream(VAProfile profile, const HevcPicture &pictur
 
 inline unsigned capture_pool_size(unsigned preferred, unsigned minimum, size_t buffer_size) {
     check(minimum && minimum <= 64 && buffer_size, "invalid CAPTURE requirements");
-    // Leave room in Iris's DMA address space for internal/reference buffers.
+    // Leave room in the decoder's address space for internal/reference buffers.
     // This bounds extra output storage, not total decoder memory usage.
     constexpr size_t budget = size_t{768} * 1024 * 1024;
     unsigned limit = std::min(size_t{64}, budget / buffer_size);
@@ -280,47 +268,6 @@ class Decoder {
     void refresh();
 };
 std::string find_device(bool &av1);
-std::string find_encoder_device();
-bool encoder_supports_main10(const std::string &device);
-struct EncodePicture {
-    VAEncPictureParameterBufferH264 params{};
-    VAEncPictureParameterBufferHEVC hevc_params{};
-    bool has_params = false;
-    std::vector<VAEncSliceParameterBufferH264> slices;
-    std::vector<VAEncSliceParameterBufferHEVC> hevc_slices;
-    VABufferID coded_buffer(bool hevc) const {
-        return hevc ? hevc_params.coded_buf : params.coded_buf;
-    }
-    VASurfaceID reconstruction(bool hevc) const {
-        return hevc ? hevc_params.decoded_curr_pic.picture_id : params.CurrPic.picture_id;
-    }
-};
-struct EncodeSettings {
-    VAEncSequenceParameterBufferH264 sequence{};
-    VAEncSequenceParameterBufferHEVC hevc_sequence{};
-    bool hevc = false;
-    bool main10 = false; // VA profile is HEVC Main10 (P010 input).
-    bool has_sequence = false;
-    unsigned rate_control = VA_RC_CQP;
-    unsigned bitrate = 0, peak_bitrate = 0, min_qp = 1, max_qp = 51;
-    unsigned fps_num = 30, fps_den = 1;
-};
-void render_encode_buffer(EncodeSettings &settings, EncodePicture &picture, const Buffer &buffer);
-class Encoder {
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
-
-  public:
-    Encoder(const std::string &device, unsigned width, unsigned height, VAProfile profile,
-            const EncodeSettings &settings, const EncodePicture &picture, int render_fd);
-    ~Encoder();
-    std::shared_ptr<EncodeTask> encode(const EncodeSettings &settings, const EncodePicture &picture,
-                                       const std::shared_ptr<Surface> &input,
-                                       const std::shared_ptr<Buffer> &output);
-    bool sync(const std::shared_ptr<EncodeTask> &task, uint64_t timeout);
-    void refresh();
-    void finish();
-};
 void copy_surface(Memory &destination, Memory &source, unsigned width, unsigned height);
 std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned height,
                                          unsigned fourcc);
@@ -368,8 +315,6 @@ class Vpp {
     void process(const std::vector<VppPicture> &pictures, const std::shared_ptr<Surface> &target);
 
   private:
-    bool vulkan_available();
-    bool use_vulkan(bool overlay);
     void process_single(const VppPicture &picture, const std::shared_ptr<Surface> &target);
 };
 VppPicture vpp_picture(const Buffer &buffer, const std::shared_ptr<Surface> &source,
@@ -382,12 +327,9 @@ struct Context {
     VAEntrypoint entrypoint = VAEntrypointVLD;
     unsigned width, height;
     std::shared_ptr<Decoder> decoder;
-    std::shared_ptr<Encoder> encoder;
     std::unique_ptr<Vpp> vpp;
     std::vector<VppPicture> vpp_pictures;
     bool vpp_failed = false;
-    EncodeSettings encode_settings;
-    EncodePicture encode_picture;
     std::shared_ptr<Surface> target;
     Picture picture;
     H264State h264;
@@ -400,14 +342,11 @@ struct Context {
 struct Config {
     VAProfile profile;
     VAEntrypoint entrypoint;
-    unsigned rate_control = VA_RC_CQP;
 };
 struct Driver {
     std::recursive_mutex mutex;
     std::string device;
     bool av1 = false;
-    std::string encoder_device;
-    bool encoder_main10 = false; // Iris accepts P010 input for HEVC encoding.
     uint32_t next_id = 1;
     std::map<uint32_t, Config> configs;
     std::map<uint32_t, std::shared_ptr<Context>> contexts;
@@ -421,4 +360,4 @@ template <class T> auto lookup(std::map<uint32_t, T> &table, uint32_t id, VAStat
         throw Error(status, "invalid object ID");
     return it->second;
 }
-} // namespace irisva
+} // namespace tegrava

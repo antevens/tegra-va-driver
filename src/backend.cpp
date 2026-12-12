@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include <climits>
 
-namespace irisva {
+namespace tegrava {
 Buffer::~Buffer() {
     if (acquired_fd >= 0) {
         close(acquired_fd);
@@ -22,11 +22,6 @@ Buffer::~Buffer() {
         --parent->derived_images;
 }
 uint8_t *Buffer::map() {
-    if (type == VAEncCodedBufferType) {
-        check(coded_ready, "coded buffer is not ready", VA_STATUS_ERROR_OPERATION_FAILED);
-        coded_mapped = true;
-        return reinterpret_cast<uint8_t *>(&coded);
-    }
     if (!memory)
         return data.data();
     check(!parent->acquired_handles, "surface handle acquired", VA_STATUS_ERROR_SURFACE_BUSY);
@@ -41,7 +36,6 @@ uint8_t *Buffer::map() {
     return pointer;
 }
 void Buffer::unmap() {
-    coded_mapped = false;
     if (!mapped)
         return;
     dma_buf_sync sync{DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW};
@@ -90,64 +84,6 @@ static bool supported(const Driver &d, VAProfile p) {
     return p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
            p == VAProfileH264High || is_hevc(p) || is_vp9(p) || (is_av1(p) && d.av1);
 }
-static bool encode_supported(const Driver &d, VAProfile p, VAEntrypoint e) {
-    return !d.encoder_device.empty() && e == VAEntrypointEncSlice &&
-           (p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
-            p == VAProfileH264High || p == VAProfileHEVCMain ||
-            (p == VAProfileHEVCMain10 && d.encoder_main10));
-}
-static unsigned encode_attribute(VAConfigAttribType type, VAProfile profile) {
-    (void)profile; // HEVC attributes are only available in libva >= 1.13.
-    switch (type) {
-#if VA_CHECK_VERSION(1, 13, 0)
-    case VAConfigAttribEncHEVCFeatures: {
-        if (!is_hevc(profile))
-            return VA_ATTRIB_NOT_SUPPORTED;
-        // Iris generates the parameter sets and chooses coding tools itself.
-        VAConfigAttribValEncHEVCFeatures features{};
-        features.bits.sao = VA_FEATURE_REQUIRED;
-        features.bits.temporal_mvp = VA_FEATURE_REQUIRED;
-        features.bits.cu_qp_delta = VA_FEATURE_SUPPORTED;
-        features.bits.deblocking_filter_disable = VA_FEATURE_SUPPORTED;
-        return features.value;
-    }
-    case VAConfigAttribEncHEVCBlockSizes: {
-        if (!is_hevc(profile))
-            return VA_ATTRIB_NOT_SUPPORTED;
-        VAConfigAttribValEncHEVCBlockSizes sizes{};
-        sizes.bits.log2_max_coding_tree_block_size_minus3 = 2;
-        sizes.bits.log2_min_coding_tree_block_size_minus3 = 2;
-        sizes.bits.log2_max_luma_transform_block_size_minus2 = 3;
-        return sizes.value;
-    }
-#endif
-    case VAConfigAttribRTFormat:
-        // Main10 encoding takes P010 only; Iris has no 8-bit to Main10 path.
-        return profile == VAProfileHEVCMain10 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
-    case VAConfigAttribRateControl:
-        return VA_RC_CQP | VA_RC_CBR | VA_RC_VBR;
-    case VAConfigAttribEncPackedHeaders:
-        return VA_ENC_PACKED_HEADER_NONE;
-    case VAConfigAttribEncInterlaced:
-        return VA_ENC_INTERLACED_NONE;
-    case VAConfigAttribEncMaxRefFrames:
-        return 1; // One past reference, no future references.
-    case VAConfigAttribEncMaxSlices:
-        return 1;
-    case VAConfigAttribEncSliceStructure:
-        return VA_ENC_SLICE_STRUCTURE_EQUAL_ROWS;
-    case VAConfigAttribEncQualityRange:
-        return 1;
-    case VAConfigAttribPredictionDirection:
-        return VA_PREDICTION_DIRECTION_PREVIOUS;
-    case VAConfigAttribMaxPictureWidth:
-        return 3840;
-    case VAConfigAttribMaxPictureHeight:
-        return 2160;
-    default:
-        return VA_ATTRIB_NOT_SUPPORTED;
-    }
-}
 static unsigned profile_format(VAProfile p) {
     if (p == VAProfileVP9Profile2)
         return VA_RT_FORMAT_YUV420_10;
@@ -157,8 +93,6 @@ static unsigned profile_format(VAProfile p) {
     return VA_RT_FORMAT_YUV420;
 }
 static unsigned render_formats(VAProfile profile, VAEntrypoint entrypoint) {
-    if (entrypoint == VAEntrypointEncSlice)
-        return encode_attribute(VAConfigAttribRTFormat, profile);
     return entrypoint == VAEntrypointVideoProc
                ? (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_RGB32)
                : profile_format(profile);
@@ -175,19 +109,6 @@ static auto context(Driver &d, VAContextID id) {
 static auto buffer(Driver &d, VABufferID id) {
     return lookup(d.buffers, id, VA_STATUS_ERROR_INVALID_BUFFER);
 }
-static VAStatus synchronize_encode(const std::shared_ptr<EncodeTask> &task,
-                                   uint64_t timeout = VA_TIMEOUT_INFINITE) {
-    if (!task)
-        return VA_STATUS_SUCCESS;
-    if (task->pending) {
-        auto encoder = task->encoder.lock();
-        check(bool(encoder), "surface encoder no longer exists", VA_STATUS_ERROR_INVALID_CONTEXT);
-        if (!encoder->sync(task, timeout))
-            return VA_STATUS_ERROR_TIMEDOUT;
-    }
-    check(task->status == VA_STATUS_SUCCESS, "asynchronous encoding failed", task->status);
-    return VA_STATUS_SUCCESS;
-}
 static void synchronize(Driver &d, const std::shared_ptr<Surface> &s) {
     if (auto decoder = s->decoder.lock()) {
         // Keep the decoder and surface alive while allowing other VA submissions.
@@ -200,7 +121,6 @@ static void synchronize(Driver &d, const std::shared_ptr<Surface> &s) {
         }
         d.mutex.lock();
     }
-    synchronize_encode(s->encode_task);
     check(!s->pending, "surface decoder no longer exists", VA_STATUS_ERROR_INVALID_CONTEXT);
     if (s->status)
         throw Error(s->status, "surface contains a decoding error");
@@ -260,9 +180,8 @@ static VAImage create_image(Driver &d, unsigned fourcc, unsigned w, unsigned h) 
 }
 
 static std::shared_ptr<Memory> allocate_undecoded_surface(VADriverContextP ctx, const Surface &s) {
-    // mpv probes GPU import before creating a decoder context. Use an actual
-    // linear MSM GEM allocation for these otherwise unbacked VA surfaces.
-    // The PRIME fd owns the storage after the temporary GEM handle is closed.
+    // mpv probes GPU import before creating a decoder context. Give these
+    // otherwise unbacked VA surfaces real pitch-linear NvBufSurface storage.
     // If exported before decode, keep this allocation for the surface's
     // lifetime. A consumer may keep its fd without calling export again.
     check(ctx->drm_state, "surface allocation requires a DRM display");
@@ -284,7 +203,6 @@ API(query_entrypoints, (VADriverContextP ctx, VAProfile profile, VAEntrypoint *o
           "unsupported profile", VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
     check(out && count, "null entrypoints", VA_STATUS_ERROR_INVALID_PARAMETER);
     out[0] = profile == VAProfileNone ? VAEntrypointVideoProc : VAEntrypointVLD; *count = 1;
-    if (encode_supported(d, profile, VAEntrypointEncSlice)) out[(*count)++] = VAEntrypointEncSlice;
     return VA_STATUS_SUCCESS;)
 API(
     get_attributes,
@@ -292,8 +210,7 @@ API(
     (void)d;
     check(supported(d, profile) || vpp_supported(profile, VAEntrypointVideoProc),
           "unsupported profile", VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
-    check((supported(d, profile) && entry == VAEntrypointVLD) || vpp_supported(profile, entry) ||
-              encode_supported(d, profile, entry),
+    check((supported(d, profile) && entry == VAEntrypointVLD) || vpp_supported(profile, entry),
           "unsupported entrypoint", VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT);
     for (int i = 0; i < count; ++i) {
         if (entry == VAEntrypointVideoProc) {
@@ -303,10 +220,6 @@ API(
                                 attrs[i].type == VAConfigAttribMaxPictureHeight)
                                  ? 8192
                                  : VA_ATTRIB_NOT_SUPPORTED;
-            continue;
-        }
-        if (entry == VAEntrypointEncSlice) {
-            attrs[i].value = encode_attribute(attrs[i].type, profile);
             continue;
         }
         switch (attrs[i].type) {
@@ -333,28 +246,12 @@ API(
      VAConfigID *id),
     check(supported(d, p) || vpp_supported(p, VAEntrypointVideoProc), "unsupported profile",
           VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
-    check((supported(d, p) && e == VAEntrypointVLD) || vpp_supported(p, e) ||
-              encode_supported(d, p, e),
+    check((supported(d, p) && e == VAEntrypointVLD) || vpp_supported(p, e),
           "unsupported entrypoint", VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT);
-    Config config{p, e, VA_RC_CQP}; check(id, "null config ID", VA_STATUS_ERROR_INVALID_PARAMETER);
+    Config config{p, e}; check(id, "null config ID", VA_STATUS_ERROR_INVALID_PARAMETER);
     trace("create_config profile=%d entrypoint=%d attribs=%d", int(p), int(e), count);
     for (int i = 0; i < count; ++i) {
-        if (e == VAEntrypointEncSlice) {
-            const auto type = attrs[i].type;
-            check(type == VAConfigAttribRTFormat || type == VAConfigAttribRateControl ||
-                      type == VAConfigAttribEncPackedHeaders || type == VAConfigAttribEncInterlaced,
-                  "unsupported encoder config attribute", VA_STATUS_ERROR_ATTR_NOT_SUPPORTED);
-            auto value = encode_attribute(type, p);
-            check(!(attrs[i].value & ~value) &&
-                      (type != VAConfigAttribRTFormat || attrs[i].value == value),
-                  "unsupported encoder attribute", VA_STATUS_ERROR_ATTR_NOT_SUPPORTED);
-            if (attrs[i].type == VAConfigAttribRateControl) {
-                check(attrs[i].value == VA_RC_CQP || attrs[i].value == VA_RC_CBR ||
-                          attrs[i].value == VA_RC_VBR,
-                      "select one encoder rate control mode", VA_STATUS_ERROR_ATTR_NOT_SUPPORTED);
-                config.rate_control = attrs[i].value;
-            }
-        } else if (attrs[i].type == VAConfigAttribRTFormat)
+        if (attrs[i].type == VAConfigAttribRTFormat)
             check(attrs[i].value && !(attrs[i].value & ~render_formats(p, e)),
                   "unsupported render format", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
         else if (e == VAEntrypointVLD && attrs[i].type == VAConfigAttribDecSliceMode)
@@ -375,7 +272,6 @@ API(query_config,
     auto config = lookup(d.configs, id, VA_STATUS_ERROR_INVALID_CONFIG);
     *p = config.profile; *e = config.entrypoint;
     a[0] = {VAConfigAttribRTFormat, render_formats(*p, *e)}; *n = 1;
-    if (*e == VAEntrypointEncSlice) a[(*n)++] = {VAConfigAttribRateControl, config.rate_control};
     return VA_STATUS_SUCCESS;)
 API(
     query_surfaces, (VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *attrs, unsigned *count),
@@ -618,12 +514,7 @@ API(
               result,
           "invalid context dimensions", VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
     auto c = std::make_shared<Context>(); c->profile = config.profile;
-    c->entrypoint = config.entrypoint; c->encode_settings.rate_control = config.rate_control;
-    c->encode_settings.hevc = is_hevc(c->profile);
-    c->encode_settings.main10 = c->profile == VAProfileHEVCMain10;
-    if (c->entrypoint == VAEntrypointEncSlice)
-        check(w <= 3840 && h <= 2160 && !(w & 1) && !(h & 1), "unsupported encoder dimensions",
-              VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
+    c->entrypoint = config.entrypoint;
     for (int i = 0; i < count; ++i) surface(d, targets[i]); c->width = w; c->height = h;
     c->internal_profile = c->profile; c->decode_surfaces = std::max(0, count); if (processing) {
         check(ctx->drm_state, "VPP requires a DRM display", VA_STATUS_ERROR_INVALID_DISPLAY);
@@ -632,7 +523,7 @@ API(
     d.contexts[*result] = c; return VA_STATUS_SUCCESS;)
 API(
     destroy_context, (VADriverContextP ctx, VAContextID id), auto c = context(d, id);
-    d.contexts.erase(id); if (c->encoder) c->encoder->finish();
+    d.contexts.erase(id);
     if (!c->decoder) return VA_STATUS_SUCCESS;
     // FFmpeg can destroy its decoder context while downstream still owns the
     // last VA frames. Complete pending pictures before closing the V4L2 session;
@@ -648,14 +539,9 @@ API(create_buffer,
     auto c = context(d, id);
     check(result && size && count && uint64_t(size) * count <= 64 * 1024 * 1024,
           "invalid buffer size", VA_STATUS_ERROR_INVALID_PARAMETER);
-    bool encoding = c->entrypoint == VAEntrypointEncSlice;
     check(c->entrypoint == VAEntrypointVideoProc ? (type == VAProcPipelineParameterBufferType ||
                                                     type == VAProcFilterParameterBufferType)
-          : encoding
-              ? (type == VAEncSequenceParameterBufferType ||
-                 type == VAEncPictureParameterBufferType || type == VAEncSliceParameterBufferType ||
-                 type == VAEncMiscParameterBufferType || type == VAEncCodedBufferType)
-              : (type == VAPictureParameterBufferType || type == VAIQMatrixBufferType ||
+          : (type == VAPictureParameterBufferType || type == VAIQMatrixBufferType ||
                  type == VASliceParameterBufferType || type == VASliceDataBufferType),
           "unsupported buffer type", VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE);
     auto b = std::make_shared<Buffer>(); b->context_id = id; b->type = type; b->element_size = size;
@@ -668,18 +554,11 @@ API(set_elements, (VADriverContextP ctx, VABufferID id, unsigned count), auto b 
     b->elements = count; return VA_STATUS_SUCCESS;)
 API(map_buffer, (VADriverContextP ctx, VABufferID id, void **data),
     check(data, "null mapped pointer", VA_STATUS_ERROR_INVALID_PARAMETER);
-    auto b = buffer(d, id); synchronize_encode(b->encode_task); *data = b->map();
+    auto b = buffer(d, id); *data = b->map();
     return VA_STATUS_SUCCESS;)
-API(sync_buffer, (VADriverContextP ctx, VABufferID id, uint64_t timeout),
-    if (d.buffers.find(id) == d.buffers.end()) return VA_STATUS_ERROR_INVALID_BUFFER;
-    auto b = buffer(d, id);
-    check(b->type == VAEncCodedBufferType, "only coded buffers can be synchronized",
-          VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE);
-    auto status = synchronize_encode(b->encode_task, timeout);
-    if (status != VA_STATUS_SUCCESS) return status;
-    check(b->coded_ready, "coded buffer has no completed picture",
-          VA_STATUS_ERROR_OPERATION_FAILED);
-    return VA_STATUS_SUCCESS;)
+API(sync_buffer, (VADriverContextP ctx, VABufferID id, uint64_t timeout), (void)timeout;
+    buffer(d, id);
+    return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;) // Only coded (encoder) buffers sync.
 API(unmap_buffer, (VADriverContextP ctx, VABufferID id), buffer(d, id)->unmap();
     return VA_STATUS_SUCCESS;)
 API(destroy_buffer, (VADriverContextP ctx, VABufferID id),
@@ -717,15 +596,9 @@ API(
         int render_fd = ctx->drm_state ? static_cast<drm_state *>(ctx->drm_state)->fd : -1;
         c->decoder = std::make_shared<Decoder>(d.device, c->width, c->height, c->decode_surfaces,
                                                c->internal_profile, rt_format, render_fd);
-    } if (s->pending || (s->encode_task && s->encode_task->pending)) synchronize(d, s);
+    } if (s->pending) synchronize(d, s);
     check(!s->derived_images, "surface has derived images", VA_STATUS_ERROR_SURFACE_BUSY);
-    if (c->entrypoint == VAEntrypointEncSlice) {
-        synchronize(d, s);
-        check(bool(s->memory), "encode input has no image data", VA_STATUS_ERROR_INVALID_SURFACE);
-        c->target = s;
-        c->encode_picture = EncodePicture{};
-        return VA_STATUS_SUCCESS;
-    } if (c->entrypoint == VAEntrypointVideoProc) {
+    if (c->entrypoint == VAEntrypointVideoProc) {
         check(!s->acquired_handles && !s->mapped_images, "VPP target is in use",
               VA_STATUS_ERROR_SURFACE_BUSY);
         s->status = VA_STATUS_SUCCESS;
@@ -844,10 +717,6 @@ API(
                 auto filter = processing_filter(d, id, params.filters, params.num_filters);
                 c->vpp_pictures.push_back(
                     vpp_picture(*b, source, *c->target, filter.get(), !c->vpp_pictures.empty()));
-            } else if (c->entrypoint == VAEntrypointEncSlice) {
-                check(b->context_id == id, "encode buffer belongs to another context",
-                      VA_STATUS_ERROR_INVALID_BUFFER);
-                render_encode_buffer(c->encode_settings, c->encode_picture, *b);
             } else if (is_av1(c->profile))
                 render_buffer(c->av1_picture, b);
             else if (is_vp9(c->profile))
@@ -888,28 +757,6 @@ API(
             target->status = e.status;
             throw;
         }
-        return VA_STATUS_SUCCESS;
-    } if (c->entrypoint == VAEntrypointEncSlice) {
-        check(c->encode_picture.has_params, "missing encode picture",
-              VA_STATUS_ERROR_INVALID_PARAMETER);
-        auto coded = buffer(d, c->encode_picture.coded_buffer(c->encode_settings.hevc));
-        check(coded->type == VAEncCodedBufferType && coded->context_id == id,
-              "invalid encode output buffer", VA_STATUS_ERROR_INVALID_BUFFER);
-        auto reconstruction = surface(d, c->encode_picture.reconstruction(c->encode_settings.hevc));
-        synchronize_encode(reconstruction->encode_task);
-        if (!c->encoder) {
-            check(ctx->drm_state, "encoding requires a DRM display");
-            c->encoder = std::make_shared<Encoder>(
-                d.encoder_device,
-                c->encode_settings.hevc ? std::min(c->width, target->width) : c->width,
-                c->encode_settings.hevc ? std::min(c->height, target->height) : c->height,
-                c->profile, c->encode_settings, c->encode_picture,
-                static_cast<drm_state *>(ctx->drm_state)->fd);
-        }
-        auto task = c->encoder->encode(c->encode_settings, c->encode_picture, target, coded);
-        task->encoder = c->encoder;
-        target->encode_task = task;
-        reconstruction->encode_task = task;
         return VA_STATUS_SUCCESS;
     } try {
         // Do not cache parameter sets from a rejected picture: the firmware
@@ -958,11 +805,7 @@ API(query_status, (VADriverContextP ctx, VASurfaceID id, VASurfaceStatus *status
     check(status, "null surface status", VA_STATUS_ERROR_INVALID_PARAMETER);
     auto s = surface(d, id);
     if (s->pending) if (auto decoder = s->decoder.lock()) decoder->refresh();
-    if (s->encode_task &&
-        s->encode_task->pending) if (auto encoder = s->encode_task->encoder.lock())
-        encoder->refresh();
-    *status = s->pending || (s->encode_task && s->encode_task->pending) ? VASurfaceRendering
-                                                                        : VASurfaceReady;
+    *status = s->pending ? VASurfaceRendering : VASurfaceReady;
     return VA_STATUS_SUCCESS;)
 API(query_error, (VADriverContextP ctx, VASurfaceID id, VAStatus status, void **info),
     surface(d, id);
@@ -1124,13 +967,9 @@ API(
     check(type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2, "export requires DRM PRIME2",
           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
     auto s = surface(d, id); synchronize(d, s);
-    // GPU producers such as Sunshine render into exported encoder input.
-    // Independent storage is writable: Iris CAPTURE allocations
-    // may still be decoder references and have cached CPU aliases.
+    // Independent storage is writable; decoder session storage may still be
+    // a reference picture.
     check(!(flags & VA_EXPORT_SURFACE_WRITE_ONLY) || !s->memory ||
-              s->memory->origin == MemoryOrigin::MsmCoherent ||
-              s->memory->origin == MemoryOrigin::MsmWriteCombined ||
-              s->memory->origin == MemoryOrigin::DmaHeap ||
               s->memory->origin == MemoryOrigin::NvSurface ||
               s->memory->origin == MemoryOrigin::Imported,
           "writable export requires independent storage", VA_STATUS_ERROR_UNIMPLEMENTED);
@@ -1140,7 +979,7 @@ API(
     desc.objects[0].fd = fcntl(m->fd, F_DUPFD_CLOEXEC, 0);
     check(desc.objects[0].fd >= 0, "duplicate DMA-BUF fd"); if (!s->token) {
         if (!s->persistent_export)
-            trace("surface=%#x persistent GEM export (copy if later decoded)", id);
+            trace("surface=%#x persistent export (copy if later decoded)", id);
         s->persistent_export = true;
     } desc.objects[0]
                                                                 .size = m->size;
@@ -1210,21 +1049,18 @@ static VAStatus terminate(VADriverContextP ctx) {
     ctx->pDriverData = nullptr;
     return VA_STATUS_SUCCESS;
 }
-} // namespace irisva
+} // namespace tegrava
 
 extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
-    using namespace irisva;
+    using namespace tegrava;
     try {
         auto d = std::make_unique<Driver>();
         d->device = find_device(d->av1);
         boost_connect(); // Before a client sandbox engages.
-        d->encoder_device = find_encoder_device();
-        d->encoder_main10 =
-            !d->encoder_device.empty() && encoder_supports_main10(d->encoder_device);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
         ctx->max_profiles = 9;
-        ctx->max_entrypoints = 2;
+        ctx->max_entrypoints = 1;
         ctx->max_attributes = 16;
         // libva validates nonzero allocation bounds even when queries return no entries.
         ctx->max_image_formats = 6;

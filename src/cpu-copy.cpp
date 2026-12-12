@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "internal.hpp"
 
-namespace irisva {
+namespace tegrava {
 struct SurfaceCopier::Impl {
     Impl() {
         const char *mode = std::getenv("TEGRA_VAAPI_COPY");
@@ -22,4 +22,4 @@ void SurfaceCopier::copy(const std::shared_ptr<Memory> &dst, const std::shared_p
         impl_ = std::make_unique<Impl>();
     copy_surface(*dst, *src, w, h);
 }
-} // namespace irisva
+} // namespace tegrava

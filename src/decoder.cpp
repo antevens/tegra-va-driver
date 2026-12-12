@@ -28,7 +28,7 @@
 #include <unistd.h>
 #include <cerrno>
 
-namespace irisva {
+namespace tegrava {
 namespace {
 constexpr unsigned OUTPUT = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 constexpr unsigned CAPTURE = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
@@ -101,8 +101,6 @@ int open_quietly(const char *path) {
 } // namespace
 Memory::~Memory() {
     // Release device imports while their backing storage is still alive.
-    vpp_registration.reset();
-    vulkan_registration.reset();
     if (release) {
         release(*this);
         return;
@@ -269,7 +267,7 @@ void Decoder::allocate_output(unsigned count) {
         QueueBuffer q(OUTPUT, V4L2_MEMORY_MMAP, 1, i);
         checked(fd_, VIDIOC_QUERYBUF, &q.buffer, "QUERYBUF OUTPUT");
         auto m = std::make_shared<Memory>();
-        m->origin = MemoryOrigin::Iris;
+        m->origin = MemoryOrigin::Session;
         m->index = i;
         m->size = q.planes[0].length;
         // As in NVIDIA's NvV4l2ElementPlane: export the buffer, then mmap the fd.
@@ -323,7 +321,7 @@ void Decoder::configure_capture() {
     frame_height_ = height;
     for (unsigned i = 0; i < req.count; ++i) {
         auto m = i ? allocate_nvsurface(width, height, fourcc, true) : first;
-        m->origin = MemoryOrigin::Iris;
+        m->origin = MemoryOrigin::Session;
         m->index = i;
         capture_.push_back(m);
     }
@@ -654,4 +652,4 @@ void Decoder::sync(const std::shared_ptr<Surface> &surface) {
     if (surface->status != VA_STATUS_SUCCESS)
         throw Error(surface->status, "surface decode failed");
 }
-} // namespace irisva
+} // namespace tegrava

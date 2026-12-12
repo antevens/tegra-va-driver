@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // NVIDIA Jetson (Tegra) surface allocation and VIC copies, the NVDEC/VIC clock
-// boost client, and the encoder entry points (not implemented on Tegra yet).
+// boost client.
 #include "internal.hpp"
 #include "tegra.hpp"
 #include <nvbufsurface.h>
@@ -12,7 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-namespace irisva {
+namespace tegrava {
 std::shared_ptr<Memory> allocate_nvsurface(unsigned width, unsigned height, unsigned fourcc,
                                            bool block_linear) {
     bool rgb = is_rgb(fourcc);
@@ -205,31 +205,4 @@ void boost_ping() {
     (void)send(boost_fd, &ping, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 
-// Encoding (NVENC) is not implemented on Tegra yet.
-std::string find_encoder_device() {
-    return {};
-}
-bool encoder_supports_main10(const std::string &) {
-    return false;
-}
-struct Encoder::Impl {};
-Encoder::Encoder(const std::string &, unsigned, unsigned, VAProfile, const EncodeSettings &,
-                 const EncodePicture &, int) {
-    throw Error(VA_STATUS_ERROR_UNIMPLEMENTED, "encoding is not implemented on Tegra");
-}
-Encoder::~Encoder() = default;
-std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &, const EncodePicture &,
-                                            const std::shared_ptr<Surface> &,
-                                            const std::shared_ptr<Buffer> &) {
-    throw Error(VA_STATUS_ERROR_UNIMPLEMENTED, "encoding is not implemented on Tegra");
-}
-bool Encoder::sync(const std::shared_ptr<EncodeTask> &, uint64_t) {
-    return true;
-}
-void Encoder::refresh() {}
-void Encoder::finish() {}
-void render_encode_buffer(EncodeSettings &, EncodePicture &, const Buffer &) {
-    throw Error(VA_STATUS_ERROR_UNIMPLEMENTED, "encoding is not implemented on Tegra");
-}
-
-} // namespace irisva
+} // namespace tegrava

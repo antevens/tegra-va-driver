@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "internal.hpp"
 
-namespace irisva {
+namespace tegrava {
 std::vector<uint8_t> vp9_bitstream(VAProfile profile, const Vp9Picture &picture) {
     check(picture.has_params && picture.slices.size() == 1 && picture.pending_slices.empty(),
           "VP9 requires one complete frame per picture", VA_STATUS_ERROR_INVALID_BUFFER);
@@ -85,4 +85,4 @@ std::vector<uint8_t> vp9_bitstream(VAProfile profile, const Vp9Picture &picture)
     trace("VP9 invisible reference slot=%u superframe bytes=%zu", slot, out.size());
     return out;
 }
-} // namespace irisva
+} // namespace tegrava

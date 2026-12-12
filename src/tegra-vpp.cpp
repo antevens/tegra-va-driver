@@ -15,7 +15,7 @@
 #include <nvbufsurface.h>
 #include <nvbufsurftransform.h>
 
-namespace irisva {
+namespace tegrava {
 namespace {
 enum class Matrix { BT601, BT709, BT2020 };
 Matrix matrix_of(VAProcColorStandardType standard, const VAProcColorProperties &properties,
@@ -154,12 +154,6 @@ Vpp::~Vpp() = default;
 bool Vpp::tone_mapping_supported() {
     return false;
 }
-bool Vpp::vulkan_available() {
-    return false;
-}
-bool Vpp::use_vulkan(bool) {
-    return false;
-}
 void Vpp::process(const std::vector<VppPicture> &pictures, const std::shared_ptr<Surface> &target) {
     check(pictures.size() == 1, "VPP supports one input layer on Tegra",
           VA_STATUS_ERROR_UNIMPLEMENTED);
@@ -219,4 +213,4 @@ void Vpp::process_single(const VppPicture &picture, const std::shared_ptr<Surfac
               std::chrono::steady_clock::now() - start)
               .count());
 }
-} // namespace irisva
+} // namespace tegrava
