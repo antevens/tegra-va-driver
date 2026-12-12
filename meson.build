@@ -54,12 +54,14 @@ xcb = dependency('xcb')
 xcb_dri3 = dependency('xcb-dri3')
 dl = cpp.find_library('dl')
 shim_dir = get_option('libdir') / 'egl-visual-fix'
+gbm = dependency('gbm')
 shared_library('egl-visual-fix', 'tools/egl-visual-fix/egl-visual-fix.c',
-  dependencies: [egl, x11, dl, threads], link_args: ['-Wl,--no-as-needed'],
+  dependencies: [egl, x11, drm, dl, threads], link_args: ['-Wl,--no-as-needed'],
   install: true, install_dir: shim_dir)
 shared_library('egl-visual-fix-preload',
   'tools/egl-visual-fix/egl-visual-fix-preload.c', 'tools/egl-visual-fix/dri3-open-fix.c',
-  dependencies: [xcb, xcb_dri3, dl, threads], link_args: ['-Wl,--no-as-needed'],
+  'tools/egl-visual-fix/gbm-p010-fix.c',
+  dependencies: [xcb, xcb_dri3, gbm, drm, dl, threads], link_args: ['-Wl,--no-as-needed'],
   install: true, install_dir: shim_dir)
 
 install_data('tools/tegra-video-boost', install_dir: get_option('sbindir'),

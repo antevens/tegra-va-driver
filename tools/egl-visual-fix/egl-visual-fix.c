@@ -16,6 +16,8 @@
 // if the config's visual depth differs from the window's, an otherwise equal
 // config (colour, depth, stencil, samples) whose visual has the window's depth
 // is used.
+//
+// With EGL_VISUAL_FIX_TRACE_IMAGES set, it logs EGL image creation attributes.
 #define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -26,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <drm_fourcc.h>
 
 static Display *x11;
 static int verbose;
@@ -118,7 +121,45 @@ EGLSurface eglCreatePlatformWindowSurfaceEXT(EGLDisplay dpy, EGLConfig config, v
     return fn ? fn(dpy, matching_config(dpy, config, win ? *(Window *)win : 0), win, attribs) : EGL_NO_SURFACE;
 }
 
+static void log_image_attribs(const char *fn, EGLenum target, const void *attribs, int wide) {
+    static int trace = -1;
+    if (trace < 0)
+        trace = getenv("EGL_VISUAL_FIX_TRACE_IMAGES") != NULL;
+    if (!trace)
+        return;
+    fprintf(stderr, "egl-visual-fix: %s target=%#x", fn, target);
+    for (int i = 0; attribs && i < 128; i += 2) {
+        long long k = wide ? (long long)((const EGLAttrib *)attribs)[i] : ((const EGLint *)attribs)[i];
+        if (k == EGL_NONE)
+            break;
+        long long v = wide ? (long long)((const EGLAttrib *)attribs)[i + 1] : ((const EGLint *)attribs)[i + 1];
+        fprintf(stderr, " %#llx=%#llx", k, v);
+    }
+    fputc('\n', stderr);
+}
+EGLImageKHR eglCreateImageKHR(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer,
+                              const EGLint *attribs) {
+    static EGLImageKHR (*fn)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *);
+    if (!fn) {
+        __eglMustCastToProperFunctionPointerType (*gpa)(const char *) = real("eglGetProcAddress");
+        fn = gpa ? (EGLImageKHR (*)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *))gpa(
+                       "eglCreateImageKHR")
+                 : NULL;
+    }
+    log_image_attribs("eglCreateImageKHR", target, attribs, 0);
+    return fn ? fn(dpy, ctx, target, buffer, attribs) : EGL_NO_IMAGE_KHR;
+}
+EGLImage eglCreateImage(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer,
+                        const EGLAttrib *attribs) {
+    EGLImage (*fn)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLAttrib *) = real("eglCreateImage");
+    log_image_attribs("eglCreateImage", target, attribs, 1);
+    return fn ? fn(dpy, ctx, target, buffer, attribs) : EGL_NO_IMAGE;
+}
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *name) {
+    if (!strcmp(name, "eglCreateImageKHR"))
+        return (__eglMustCastToProperFunctionPointerType)eglCreateImageKHR;
+    if (!strcmp(name, "eglCreateImage"))
+        return (__eglMustCastToProperFunctionPointerType)eglCreateImage;
     if (!strcmp(name, "eglCreateWindowSurface"))
         return (__eglMustCastToProperFunctionPointerType)eglCreateWindowSurface;
     if (!strcmp(name, "eglCreatePlatformWindowSurface"))
