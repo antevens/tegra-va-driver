@@ -47,6 +47,10 @@ inline bool debug() {
     static const bool enabled = std::getenv("TEGRA_VAAPI_DEBUG") != nullptr;
     return enabled;
 }
+inline void trace(const char *message) {
+    if (debug())
+        std::fprintf(stderr, "tegra-vaapi: %s\n", message);
+}
 template <class... A> void trace(const char *f, A... a) {
     if (debug()) {
         std::fprintf(stderr, "tegra-vaapi: ");

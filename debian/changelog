@@ -1,51 +1,10 @@
-qcom-va-driver (1.2.0-1) unstable; urgency=medium
+tegra-va-driver (0.2.0) jammy; urgency=medium
 
-  * Add HEVC Main10 encoding from P010 input when Iris supports it.
-  * Install the driver as qcom_drv_video.so, keeping the msm and v4l2 names
-    as symlinks.
-  * Add a tests option to build and install the hardware tests.
-  * Fix DMA-BUF imports whose chroma plane is off the row grid, copying
-    misaligned imports on the CPU.
-  * Honour chroma_skew in the Vulkan video processing backend.
-  * Require an initial H.264 intra picture when decoding.
+  * Port Radxa's qcom-va-driver to NVIDIA Jetson NVDEC (libnvv4l2):
+    block-linear decode, VIC conversion to pitch-linear surfaces, and
+    decode-order output for H.264/HEVC via DISABLE_DPB.
+  * VA video processing on VIC: crop, scale, NV12/P010 to NV12, P010 or RGB.
+  * tegra-video-boost: raise NVDEC/VIC clocks only while decoding.
+  * egl-visual-fix preload shim for Chromium on NVIDIA's Jetson X11 driver.
 
- -- Xilin Wu <sophon@radxa.com>  Thu, 03 Dec 2026 09:57:16 +0800
-
-qcom-va-driver (1.1.1-1) unstable; urgency=medium
-
-  * Provide and conflict with libva-v4l2 to support full package replacement
-    while preserving dependencies on the old package name.
-
- -- Xilin Wu <sophon@radxa.com>  Wed, 28 Oct 2026 11:22:57 +0800
-
-qcom-va-driver (1.1.0-1) unstable; urgency=medium
-
-  * Rename the project and package to qcom-va-driver, replacing libva-v4l2
-    without a transitional package and preserving driver names and session
-    configuration paths.
-  * Add AV1 Main 8/10-bit decoding on supported Iris devices.
-  * Fix HEVC Main10 format handling, Chromium PRIME1 surface imports and
-    decoder error recovery; bound CAPTURE buffer memory usage.
-  * Replace FastCV with selectable CDSP/Vulkan video processing for scaling,
-    cropping, rotation, NV12/P010 conversion and RGB overlay composition.
-  * Add Vulkan HDR10-to-SDR tone mapping. Enable Vulkan video processing in
-    Debian packages while keeping CDSP disabled.
-  * Make GPU surface copying optional and improve VPP allocation fallback.
-  * Generate pkg.conf for SC8280XP release and test repositories in CI.
-
- -- Xilin Wu <sophon@radxa.com>  Mon, 26 Oct 2026 20:50:01 +0800
-
-libva-v4l2 (1.0.0-1) unstable; urgency=medium
-
-  * Release 1.0.0.
-  * Build one ARM64 package on Noble for Trixie, Noble, and Resolute.
-  * Keep FastCV disabled and retain GStreamer VA session configuration.
-
- -- Xilin Wu <sophon@radxa.com>  Thu, 10 Sep 2026 17:03:16 +0800
-
-libva-v4l2 (0.1.0-1) unstable; urgency=medium
-
-  * Initial Debian packaging for RadxaOS.
-  * Disable FastCV and retain GStreamer VA session configuration.
-
- -- Xilin Wu <sophon@radxa.com>  Thu, 10 Sep 2026 16:00:00 +0800
+ -- Antonia Stevens <a@ant.st>  Fri, 11 Dec 2026 18:00:00 -0700
