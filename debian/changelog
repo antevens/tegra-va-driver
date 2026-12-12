@@ -1,3 +1,11 @@
+tegra-va-driver (0.2.2) jammy; urgency=medium
+
+  * egl-visual-fix: decide per process whether to act, and set up the DRI3
+    answer on first use. Chromium forks its GPU process from a zygote, so
+    0.2.1's load-time check saw the zygote and left the shim inactive.
+
+ -- Antonia Stevens <a@ant.st>  Fri, 11 Dec 2026 19:00:00 -0700
+
 tegra-va-driver (0.2.1) jammy; urgency=medium
 
   * egl-visual-fix: act only in Chromium's GPU process, and look up DRI3 on

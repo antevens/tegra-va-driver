@@ -36,10 +36,9 @@ static struct fake_bo *fakes;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int enabled(void) {
-    static int value = -1;
-    if (value < 0)
-        value = !getenv("GBM_P010_FIX_DISABLE") && shim_active();
-    return value;
+    // Checked per call: shim_active() is per process (Chromium forks its GPU
+    // process from a zygote).
+    return !getenv("GBM_P010_FIX_DISABLE") && shim_active();
 }
 static int emulated(uint32_t format) {
     return enabled() && format == DRM_FORMAT_P010;

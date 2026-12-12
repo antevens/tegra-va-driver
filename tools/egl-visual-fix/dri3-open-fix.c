@@ -26,9 +26,12 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t fake[16];
 static unsigned fakes;
 
-__attribute__((constructor)) static void init(void) {
+// Set up on first use in the GPU process (not at load: Chromium forks the GPU
+// process from a zygote). Chromium opens its GBM device before its sandbox
+// engages, so the X connection and render node can still be opened here.
+static void setup(void) {
     verbose = getenv("EGL_VISUAL_FIX_DEBUG") != NULL;
-    if (getenv("DRI3_OPEN_FIX_DISABLE") || !shim_active())
+    if (getenv("DRI3_OPEN_FIX_DISABLE"))
         return;
     // Look up DRI3's major opcode on a private connection, so no request is
     // ever added to the client's own connection (whose sequence numbers the
@@ -45,6 +48,18 @@ __attribute__((constructor)) static void init(void) {
         return;
     const char *path = getenv("DRI3_OPEN_FIX_DEVICE");
     device_fd = open(path ? path : "/dev/dri/renderD129", O_RDWR | O_CLOEXEC);
+}
+static int ready(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    static pid_t setup_pid;
+    if (!shim_active())
+        return 0;
+    if (setup_pid != getpid()) { // A forked child needs its own setup.
+        once = (pthread_once_t)PTHREAD_ONCE_INIT;
+        setup_pid = getpid();
+    }
+    pthread_once(&once, setup);
+    return device_fd >= 0;
 }
 
 static int take_fake(uint64_t sequence) {
@@ -77,7 +92,7 @@ static void *fabricate(uint64_t sequence) {
 
 static int is_dri3_open(xcb_connection_t *c, const struct iovec *vector, const xcb_protocol_request_t *req) {
     (void)c;
-    if (device_fd < 0 || !req)
+    if (!req || !ready())
         return 0;
     if (req->ext == &xcb_dri3_id)
         return req->opcode == XCB_DRI3_OPEN;

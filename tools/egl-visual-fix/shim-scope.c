@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 static int active = -1;
+static pid_t active_pid;
 
 static int detect(void) {
     if (getenv("EGL_VISUAL_FIX_ALL_PROCESSES"))
@@ -26,12 +27,14 @@ static int detect(void) {
     return strstr(buffer, "--type=gpu-process") != NULL;
 }
 
-__attribute__((constructor(101))) static void init(void) {
-    active = detect();
-}
-
+// Decided per process: Chromium forks its GPU process from a zygote (and
+// then rewrites its command line), so a value computed at load time would be
+// the zygote's. Re-check whenever the process ID changes.
 int shim_active(void) {
-    if (active < 0)
+    pid_t pid = getpid();
+    if (active < 0 || pid != active_pid) {
         active = detect();
+        active_pid = pid;
+    }
     return active;
 }
