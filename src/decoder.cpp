@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <cerrno>
+#include <mutex>
 
 namespace tegrava {
 namespace {
@@ -159,29 +160,50 @@ std::string find_device(bool &av1) {
     }
     throw Error(VA_STATUS_ERROR_OPERATION_FAILED, "no Tegra NVDEC V4L2 decoder found");
 }
+// TEGRA_VAAPI_DUMP: every session's reconstructed bitstream, appended to
+// <path>.<pid>. Opened at driver initialization, because a client sandbox
+// (Chromium's GPU process) may forbid opening files later.
+namespace {
+FILE *dump_file;
+std::mutex dump_mutex;
+} // namespace
+long trace_ms() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return long(t.tv_sec) * 1000 + t.tv_nsec / 1000000;
+}
+long trace_tid() {
+    return long(gettid());
+}
+void dump_open() {
+    const char *path = std::getenv("TEGRA_VAAPI_DUMP");
+    std::lock_guard<std::mutex> lock(dump_mutex);
+    if (!path || dump_file)
+        return;
+    std::string name = std::string(path) + "." + std::to_string(getpid());
+    dump_file = fopen(name.c_str(), "ab");
+    trace("dumping bitstreams to %s%s", name.c_str(), dump_file ? "" : " (open failed)");
+}
+void dump_write(const std::vector<uint8_t> &bytes) {
+    std::lock_guard<std::mutex> lock(dump_mutex);
+    if (!dump_file)
+        return;
+    fwrite(bytes.data(), 1, bytes.size(), dump_file);
+    fflush(dump_file);
+}
 Decoder::Decoder(const std::string &device, unsigned width, unsigned height, unsigned surfaces,
                  VAProfile profile, unsigned rt_format, int render_fd)
     : render_fd_(render_fd), device_(device), profile_(profile), width_(width), height_(height),
       preferred_pool_size_(std::min(64u, std::max(16u, surfaces + 4))),
       fourcc_(rt_format == VA_RT_FORMAT_YUV420_10 ? VA_FOURCC_P010 : VA_FOURCC_NV12),
       last_submit_(std::chrono::steady_clock::now()), copier_(render_fd) {
-    if (const char *path = std::getenv("TEGRA_VAAPI_DUMP"))
-        dump_ = fopen(path, "wb");
-    try {
-        open_session();
-    } catch (...) {
-        if (dump_)
-            fclose(dump_);
-        throw;
-    }
+    open_session();
 }
 Decoder::~Decoder() {
     if (direct_)
         trace("direct decoding: %llu pictures decoded in place, %llu copied",
               (unsigned long long)direct_hits_, (unsigned long long)direct_copies_);
     fail(VA_STATUS_ERROR_DECODING_ERROR);
-    if (dump_)
-        fclose(dump_);
 }
 void Decoder::open_session() {
     fd_ = open_quietly(device_.c_str());
@@ -237,6 +259,9 @@ void Decoder::open_session() {
     }
 }
 void Decoder::close_session() {
+    if (fd_ >= 0)
+        trace("NVDEC session %ux%u fd=%d closing (%zu CAPTURE buffers)", width_, height_, fd_,
+              capture_.size());
     if (fd_ >= 0) {
         unsigned type = OUTPUT;
         if (output_on_)
@@ -252,10 +277,26 @@ void Decoder::close_session() {
         if (m)
             m->queued = false;
     output_.clear();
+    if (fd_ >= 0) {
+        // Free both queues before the CAPTURE storage goes away. Without this
+        // libnvv4l2 keeps each session's buffer mappings (about 50 MB per
+        // session at 4K) until the process exits; after a few dozen sessions,
+        // as a browser switching streams accumulates, NVDEC can no longer pin
+        // new buffers ("failed to PinTarget Surface") and pictures break.
+        for (unsigned queue : {unsigned(OUTPUT), unsigned(CAPTURE)}) {
+            v4l2_requestbuffers req{};
+            req.type = queue;
+            req.memory = queue == OUTPUT ? V4L2_MEMORY_MMAP : V4L2_MEMORY_DMABUF;
+            req.count = 0;
+            call(fd_, VIDIOC_REQBUFS, &req);
+        }
+    }
     capture_.clear();
     private_.clear();
-    if (fd_ >= 0)
+    if (fd_ >= 0) {
         v4l2_close(fd_);
+        trace("NVDEC session %ux%u closed", width_, height_);
+    }
     fd_ = -1;
     output_on_ = capture_on_ = source_change_ = false;
 }
@@ -677,10 +718,7 @@ void Decoder::submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Su
     check(!bytes.empty() && bytes.size() <= slot->size, "compressed picture too large",
           VA_STATUS_ERROR_INVALID_BUFFER);
     std::memcpy(slot->mapping, bytes.data(), bytes.size());
-    if (dump_) {
-        fwrite(bytes.data(), 1, bytes.size(), dump_);
-        fflush(dump_);
-    }
+    dump_write(bytes);
     if (direct_ && capture_on_ && !last_) {
         // After a seek the client may reuse, for the keyframe, a surface whose
         // previous picture NVDEC still holds as a reference until it has

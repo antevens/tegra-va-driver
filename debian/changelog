@@ -1,3 +1,18 @@
+tegra-va-driver (0.3.3) jammy; urgency=high
+
+  * Free the decoder's V4L2 queues when a session closes. libnvv4l2 kept
+    every session's buffer mappings (about 50 MB each at 4K) until the
+    process exited, so a browser that switched streams a few dozen times
+    (YouTube quality changes, previews) ran out and NVDEC rejected pictures
+    ("failed to PinTarget Surface"): green flicker and broken frames until
+    the browser was restarted.
+  * TEGRA_VAAPI_DUMP opens its file at initialization and appends every
+    session to path.<pid>, so it works in Chromium's GPU sandbox.
+  * Debug traces carry a timestamp and thread id, log session close, and
+    give each AV1 frame's size and header flags.
+
+ -- Antonia Stevens <a@ant.st>  Sat, 12 Dec 2026 19:28:49 -0700
+
 tegra-va-driver (0.3.2) jammy; urgency=medium
 
   * tegra-video-boost.socket holds the boost socket (systemd socket

@@ -626,9 +626,15 @@ std::vector<uint8_t> av1_bitstream(const Av1Picture &picture, Av1State &state, u
     remember(state, picture, refresh);
     if (!refresh)
         state.pending_reference = std::make_shared<Av1Picture>(picture);
-    trace("AV1 frame surface=%u type=%u original-show=%u refresh=%02x tiles=%ux%u bytes=%zu",
+    trace("AV1 frame surface=%u type=%u original-show=%u refresh=%02x tiles=%ux%u bytes=%zu "
+          "size=%ux%u context=%ux%u superres=%u/%u intrabc=%u screen=%u error-resilient=%u "
+          "primary=%u refs=%u,%u,%u,%u,%u,%u,%u",
           p.current_frame, f.frame_type, f.show_frame, refresh, p.tile_cols, p.tile_rows,
-          out.size());
+          out.size(), p.frame_width_minus1 + 1u, p.frame_height_minus1 + 1u, width, height,
+          f.use_superres, f.use_superres ? p.superres_scale_denominator : 8u, f.allow_intrabc,
+          f.allow_screen_content_tools, f.error_resilient_mode, p.primary_ref_frame,
+          p.ref_frame_idx[0], p.ref_frame_idx[1], p.ref_frame_idx[2], p.ref_frame_idx[3],
+          p.ref_frame_idx[4], p.ref_frame_idx[5], p.ref_frame_idx[6]);
     return out;
 }
 } // namespace tegrava

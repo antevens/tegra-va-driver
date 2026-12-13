@@ -1074,6 +1074,7 @@ extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
         auto d = std::make_unique<Driver>();
         d->device = find_device(d->av1);
         boost_connect(); // Before a client sandbox engages.
+        dump_open();
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
         ctx->max_profiles = 9;

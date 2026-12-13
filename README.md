@@ -129,7 +129,7 @@ crashes while hardware video is displayed.
 | --- | --- |
 | `TEGRA_VAAPI_DEBUG=1` | Diagnostics, including per-picture decode latency. |
 | `TEGRA_VAAPI_DEVICE` | Decoder device (default `/dev/nvhost-nvdec`, then `/dev/v4l2-nvdec`). |
-| `TEGRA_VAAPI_DUMP=file` | Write the reconstructed bitstream to a file. |
+| `TEGRA_VAAPI_DUMP=path` | Append every session's reconstructed bitstream to `path.<pid>` (opened at initialization, so it works inside a browser sandbox). |
 | `TEGRA_VAAPI_ZERO_COPY=1` | Enable experimental zero-copy (see above). |
 | `TEGRA_VAAPI_NO_BOOST`, `TEGRA_VAAPI_NO_VPP`, `TEGRA_VAAPI_NO_MAX_PERF` | Disable the clock boost, video processing, or the decoder's maximum-performance mode. |
 | `EGL_VISUAL_FIX_DEBUG=1` | Diagnostics from the preload library. |

@@ -47,13 +47,17 @@ inline bool debug() {
     static const bool enabled = std::getenv("TEGRA_VAAPI_DEBUG") != nullptr;
     return enabled;
 }
+long trace_ms();
+long trace_tid();
 inline void trace(const char *message) {
     if (debug())
-        std::fprintf(stderr, "tegra-vaapi: %s\n", message);
+        std::fprintf(stderr, "tegra-vaapi: [%ld.%03ld %ld] %s\n", trace_ms() / 1000, trace_ms() % 1000,
+                     trace_tid(), message);
 }
 template <class... A> void trace(const char *f, A... a) {
     if (debug()) {
-        std::fprintf(stderr, "tegra-vaapi: ");
+        long ms = trace_ms();
+        std::fprintf(stderr, "tegra-vaapi: [%ld.%03ld %ld] ", ms / 1000, ms % 1000, trace_tid());
         std::fprintf(stderr, f, a...);
         std::fprintf(stderr, "\n");
     }
@@ -232,7 +236,6 @@ inline unsigned capture_pool_size(unsigned preferred, unsigned minimum, size_t b
 class Decoder {
     int fd_ = -1;
     int render_fd_; // Borrowed from the VA display, which outlives the decoder.
-    FILE *dump_ = nullptr;
     std::mutex mutex_;
     std::string device_;
     VAProfile profile_;
@@ -322,6 +325,8 @@ void wrap_nvsurface(Memory &memory);
 void vic_session();
 // NVDEC/VIC clock boost while decoding (see tools/tegra-video-boost).
 void boost_connect();
+void dump_open();
+void dump_write(const std::vector<uint8_t> &bytes);
 void boost_ping();
 void fill_neutral_surface(Memory &memory, unsigned width, unsigned height);
 void wait_surface_access(const Memory &memory, short events);
