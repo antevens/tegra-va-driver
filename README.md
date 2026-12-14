@@ -24,7 +24,7 @@ decode in hardware.
 - Video processing (`VAEntrypointVideoProc`) runs on the VIC engine: crop,
   scale and convert NV12/P010 to NV12, P010 or RGB (ARGB/BGRA, RGBA), honouring
   BT.601/709/2020 and limited/full range.
-- 4K60 decodes at about 97 fps through FFmpeg and plays at 60 fps in Vivaldi.
+- 4K60 decodes at about 97 fps through FFmpeg and plays at 60 fps in Chromium.
 - Progressive video only.
 
 ### Known problems
@@ -69,7 +69,7 @@ From the decode matrix (`tests/tegra/matrix.py`):
 
 ### Zero-copy (experimental, off by default: `TEGRA_VAAPI_ZERO_COPY=1`)
 
-Known problem: on a real HEVC film in Vivaldi, NVDEC failed to register the
+Known problem: on a real HEVC film in Chromium, NVDEC failed to register the
 many distinct CAPTURE buffers direct decoding uses (`NvRmHost1xStreamPushIncr
 failed`, `decoderPushSurfFalconMethodRelocShift failed`), and playback broke
 with green frames.
@@ -202,12 +202,12 @@ LIBVA_DRIVER_NAME=tegra vainfo --display drm --device /dev/dri/renderD128
 ffmpeg -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 -i input.mkv ...
 ```
 
-Chromium or Vivaldi on X11:
+Chromium on X11:
 
 ```sh
 LD_PRELOAD=/usr/lib/aarch64-linux-gnu/egl-visual-fix/libegl-visual-fix-preload.so \
 __GL_SHADER_DISK_CACHE=0 \
-vivaldi --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist \
+chromium --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist \
   --render-node-override=/dev/dri/renderD128 \
   --enable-features=AcceleratedVideoDecodeLinux,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
 ```
