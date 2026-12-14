@@ -1,3 +1,15 @@
+tegra-va-driver (0.3.7) jammy; urgency=low
+
+  * Release packages are built from version tags on GitHub
+    (.github/workflows/release.yml, packaging/build-release.sh) and
+    attached to the GitHub release with SHA256SUMS.
+  * debian/rules: NVIDIA_SYSROOT builds against unpacked Jetson Linux
+    packages.
+  * Documentation and code comments describe current behaviour;
+    tests/tegra/compare.sh follows the Google shell style.
+
+ -- Antonia Stevens <a@ant.st>  Mon, 14 Dec 2026 10:30:03 -0700
+
 tegra-va-driver (0.3.6) jammy; urgency=high
 
   * The libnvvideo AV1 context fix did not take effect in browsers: the
