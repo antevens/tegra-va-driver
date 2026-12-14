@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add the Jetson Linux r36.5 package repository
+        run: |
+          sudo curl -fsSL -o /etc/apt/trusted.gpg.d/jetson-ota-public.asc \
+            https://repo.download.nvidia.com/jetson/jetson-ota-public.asc
+          printf '%s\n' \
+            'deb https://repo.download.nvidia.com/jetson/common r36.5 main' \
+            'deb https://repo.download.nvidia.com/jetson/t234 r36.5 main' |
+            sudo tee /etc/apt/sources.list.d/nvidia-l4t.list
+          sudo apt-get update
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            build-essential debhelper dpkg-dev meson ninja-build pkg-config \
+            libva-dev libdrm-dev libegl-dev libx11-dev libxcb1-dev \
+            libxcb-dri3-dev libgbm-dev
+
+      - name: Build the .deb
+        run: packaging/build-release.sh "${GITHUB_REF_NAME}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dpkg-parsechangelog -S Changes | tail -n +4 > notes.md
+          gh release create "${GITHUB_REF_NAME}" dist/*.deb dist/SHA256SUMS \
+            --title "${GITHUB_REF_NAME}" --notes-file notes.md --verify-tag

@@ -121,6 +121,43 @@ sudo meson install -C build
 
 Or build the Debian package with `dpkg-buildpackage -b`.
 
+Release packages are attached to each GitHub release:
+
+```sh
+sha256sum -c SHA256SUMS
+sudo apt install ./tegra-va-driver_X.Y.Z_arm64.deb
+```
+
+## Releases
+
+Pushing a tag named `X.Y.Z` builds the `.deb` on a GitHub-hosted Ubuntu 22.04
+arm64 runner and publishes it, with `SHA256SUMS` and the changelog entry, as
+the GitHub release `X.Y.Z` (`.github/workflows/release.yml`).
+
+1. Set the version in `meson.build` and add a `debian/changelog` entry for it.
+2. Commit, then tag the commit with the bare version:
+
+   ```sh
+   git tag -a X.Y.Z -m "tegra-va-driver X.Y.Z"
+   ```
+
+3. Push the branch and the tag:
+
+   ```sh
+   git push origin main X.Y.Z
+   ```
+
+The workflow downloads NVIDIA's Jetson Linux r36.5 packages from
+`repo.download.nvidia.com`, unpacks them without installing, and builds
+against them (`packaging/build-release.sh`, `NVIDIA_SYSROOT` in
+`debian/rules`). It fails if the tag differs from the `meson.build` or
+`debian/changelog` version. The same build runs on any Ubuntu 22.04 arm64
+host with the Jetson repository configured:
+
+```sh
+packaging/build-release.sh X.Y.Z
+```
+
 ## Testing
 
 ```sh

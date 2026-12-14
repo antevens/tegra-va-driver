@@ -40,3 +40,6 @@ __pycache__/
 
 # Decode matrix corpus and results (tests/tegra/matrix.py).
 /tests/tegra/corpus/
+
+# Release build output (packaging/build-release.sh).
+/dist/
