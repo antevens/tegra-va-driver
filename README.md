@@ -27,6 +27,28 @@ decode in hardware.
 - 4K60 decodes at about 97 fps through FFmpeg and plays at 60 fps in Vivaldi.
 - Progressive video only.
 
+### Known problems
+
+From the decode matrix (`tests/tegra/matrix.py`):
+
+- **AV1 freezes on recent YouTube videos.** This is an NVDEC bug, and NVIDIA's
+  own `nvv4l2decoder` fails the same way.
+  - The trigger is a frame whose entropy context (`primary_ref_frame`) comes
+    from a reference written 49 or more shown frames earlier.
+  - NVDEC rejects that frame (`decode_error=2`) and repeats the last good
+    picture until the next keyframe.
+  - YouTube's late-2026 AV1 encoder does this about once or twice a minute.
+  - Reproducer: `tests/tegra/tools/av1_cdf_age.c` and
+    `tests/tegra/data/av1-cdf-age{48,49}.ivf`. The investigation is in a
+    separate repository, `nvdec-av1-freeze`.
+- **AV1 film grain** is rejected (`VA_STATUS_ERROR_UNIMPLEMENTED`), although
+  NVDEC applies it bit-exactly through `nvv4l2decoder`.
+- **HEVC range-extension profile** streams are rejected (FFmpeg: "No support
+  for codec hevc profile 4"). x265 writes this profile for intra-only
+  encodes; NVDEC decodes them exactly.
+- **Interlaced H.264 (MBAFF)** fails with an internal decoding error.
+  NVIDIA's decoder does not decode it correctly either.
+
 ## How it works
 
 - The decoder writes block-linear buffers, private to each decoder session.
@@ -103,6 +125,66 @@ TEGRA_VAAPI_ZERO_COPY=1 tests/tegra/compare.sh -b build -e clip...   # direct de
 
 `-e` exports every surface before decoding, as Chromium does, which tests
 direct decoding.
+
+### Decode matrix
+
+```sh
+tests/tegra/matrix.py --source some-natural-video.mp4 [--youtube DIR] [--only REGEX] [--build build]
+```
+
+The matrix reports the current state of the whole stack. It decodes every
+clip two ways and compares each frame with FFmpeg's software decoders (dav1d
+for AV1):
+
+- `gst`: NVIDIA's own decoder (`nvv4l2decoder`), without this driver.
+- `va`: this driver, through FFmpeg.
+
+A clip that fails both ways is an NVDEC problem; one that fails only on `va`
+is a driver problem.
+
+- **Corpus.** The first run encodes the corpus into `tests/tegra/corpus/`
+  (git-ignored) from `--source`, using the distro FFmpeg's libx264, libx265,
+  libvpx and libaom. That takes about 5 minutes. A full run of about 60 clips
+  then takes about 13 minutes.
+- **Coverage:**
+  - H.264: profiles, B-pyramid, 16 references, slices, intra-only,
+    interlaced, odd and 4K sizes, resolution change.
+  - HEVC: Main and Main10, 4K, slices, WPP off, SAO off, open GOP, lossless,
+    resolution change.
+  - VP8, including WebM.
+  - VP9: profiles 0 and 2, tiles, alt-ref, error resilience, lossless, 4K,
+    resolution change.
+  - AV1: 8- and 10-bit, tiles, 64 and 128 superblocks, loop restoration,
+    film grain, screen content, lossless, realtime, 4K, resolution change,
+    and the NVDEC context-age reproducer.
+  - MPEG-2, progressive and interlaced, and MPEG-4 Part 2.
+- **Real-world samples.** `--youtube DIR` adds pre-cut samples (`.ivf`,
+  `.h264`, `.h265`, `.webm`), for example YouTube streams cut with yt-dlp
+  and ffmpeg.
+- **Verdicts:**
+  - `EXACT`: every frame is bit-identical.
+  - `CLOSE`: the frame count matches, minimum luma PSNR is 40 dB or more and
+    nothing freezes. 10-bit on `gst` gets this at best, because NVIDIA's
+    pipeline only outputs 8-bit.
+  - `FAIL`: anything else. `frz` counts frozen runs, `nverr` counts frames
+    for which NVIDIA's hidden decode-status log reports an error, and `HANG`
+    means the pipeline stopped.
+- **Results.** Nothing is marked as an expected failure. The exit status is
+  non-zero if any decode failed, and results are written to
+  `tests/tegra/corpus/results-*.{txt,json}`.
+
+Status on L4T r36.5.2: 60 clips, 14 failed decodes. The failures are:
+
+| Clip | Path | Result |
+| --- | --- | --- |
+| AV1 context age 49, YouTube woods | both | NVDEC bug |
+| AV1 4:4:4 | both | not supported by NVDEC |
+| H.264 MBAFF | both | |
+| AV1 film grain | driver | |
+| HEVC range extensions | driver | |
+| AV1 and VP9 resolution change | gst | pipeline hangs |
+| MPEG-2 interlaced | gst | |
+| MPEG-4 ASP with quarter-pixel | gst | |
 
 ## Usage
 

@@ -37,3 +37,6 @@ __pycache__/
 /subprojects/fastrpc-*/
 /subprojects/hexagon-open-access-*/
 /subprojects/.wraplock
+
+# Decode matrix corpus and results (tests/tegra/matrix.py).
+/tests/tegra/corpus/
