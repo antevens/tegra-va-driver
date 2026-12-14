@@ -1,3 +1,14 @@
+tegra-va-driver (0.3.6) jammy; urgency=high
+
+  * The libnvvideo AV1 context fix did not take effect in browsers: the
+    driver's probe at initialization closes the decoder device, libnvv4l2
+    then unloads libnvvideo, and the copy loaded for playback was never
+    patched. The fix is now checked at every device open and applied to
+    each fresh load of the library, reusing its routine page when the
+    library returns at the same address.
+
+ -- Antonia Stevens <a@ant.st>  Sun, 13 Dec 2026 22:34:37 -0700
+
 tegra-va-driver (0.3.5) jammy; urgency=medium
 
   * Zero-copy on by default again (TEGRA_VAAPI_NO_ZERO_COPY=1 or

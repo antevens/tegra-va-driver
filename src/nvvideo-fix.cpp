@@ -19,8 +19,10 @@
 // setup) are redirected to small routines that pick the next entry that no
 // reference slot uses, round-robin from the old counter as before. Nothing is
 // changed on disk: the patch is applied in this process's memory, only if
-// every instruction at both sites matches the known build, and only once.
-// TEGRA_VAAPI_NVVIDEO_FIX=0 disables it.
+// every instruction at both sites matches the known build. libnvv4l2 unloads
+// libnvvideo when the last decoder device closes (the driver's probe at
+// initialization does this), so the check runs at every device open and
+// patches each fresh load. TEGRA_VAAPI_NVVIDEO_FIX=0 disables it.
 #include "internal.hpp"
 
 #include <cstdint>
@@ -127,55 +129,93 @@ void *map_near(uintptr_t target, size_t size) {
     return nullptr;
 }
 
-void apply() {
-    if (const char *e = std::getenv("TEGRA_VAAPI_NVVIDEO_FIX"); e && !std::strcmp(e, "0")) {
-        trace("libnvvideo AV1 context fix disabled");
-        return;
+bool disabled() {
+    static const bool off = [] {
+        const char *e = std::getenv("TEGRA_VAAPI_NVVIDEO_FIX");
+        return e && !std::strcmp(e, "0");
+    }();
+    return off;
+}
+
+// Routine pages already written, by libnvvideo load address (the branches
+// back depend on it). libnvv4l2 unloads libnvvideo when the last decoder
+// device closes and loads it again on the next open, often at the same
+// address, so a page is reused whenever the library comes back there.
+struct Pages {
+    uintptr_t base[8] = {};
+    uint32_t *page[8] = {};
+};
+
+uint32_t *routines_for(uintptr_t base, Pages &pages) {
+    for (int i = 0; i < 8; i++)
+        if (pages.page[i] && pages.base[i] == base)
+            return pages.page[i];
+    long size = sysconf(_SC_PAGESIZE);
+    void *mem = map_near(base + kSites[0].patch, size_t(size));
+    if (!mem)
+        return nullptr;
+    auto *routines = static_cast<uint32_t *>(mem);
+    std::memcpy(routines, kRoutine1, sizeof(kRoutine1));
+    std::memcpy(routines + 32, kRoutine2, sizeof(kRoutine2));
+    for (int i = 0; i < 2; i++) {
+        uint32_t *body = routines + i * 32;
+        if (!branch(reinterpret_cast<uintptr_t>(body + 22), base + kSites[i].resume, body[22])) {
+            munmap(mem, size_t(size));
+            return nullptr;
+        }
     }
+    __builtin___clear_cache(static_cast<char *>(mem), static_cast<char *>(mem) + size);
+    if (mprotect(mem, size_t(size), PROT_READ | PROT_EXEC)) {
+        munmap(mem, size_t(size));
+        return nullptr;
+    }
+    static int next = 0;
+    int slot = next++ % 8;
+    pages.base[slot] = base;  // an evicted page stays mapped (never freed: code may run there)
+    pages.page[slot] = routines;
+    return routines;
+}
+
+void apply() {
     Found found;
     dl_iterate_phdr(find_nvvideo, &found);
     if (!found.base || !found.executable) {
         trace("libnvvideo AV1 context fix: libnvvideo.so not loaded");
         return;
     }
+    // Already patched in this load: every instruction matches except the
+    // first replaced one, which is a branch.
+    bool patched = true, original = true;
     for (const Site &s : kSites) {
         auto *code = reinterpret_cast<const uint32_t *>(found.base + s.check);
-        if (std::memcmp(code, s.expect, sizeof(s.expect))) {
-            trace("libnvvideo AV1 context fix: unknown libnvvideo build, not applied");
-            return;
+        size_t at = (s.patch - s.check) / 4;
+        for (size_t i = 0; i < 10; i++) {
+            bool same = code[i] == s.expect[i];
+            original &= same;
+            patched &= i == at ? (code[i] >> 26) == 0x05 : same;
         }
     }
-    long page = sysconf(_SC_PAGESIZE);
-    void *mem = map_near(found.base + kSites[0].patch, size_t(page));
-    if (!mem) {
-        trace("libnvvideo AV1 context fix: no memory near libnvvideo, not applied");
+    if (patched)
+        return;
+    if (!original) {
+        trace("libnvvideo AV1 context fix: unknown libnvvideo build, not applied");
         return;
     }
-    auto *routines = static_cast<uint32_t *>(mem);
-    std::memcpy(routines, kRoutine1, sizeof(kRoutine1));
-    std::memcpy(routines + 32, kRoutine2, sizeof(kRoutine2));
-    const uint32_t *bodies[2] = {routines, routines + 32};
+    static Pages pages;
+    uint32_t *routines = routines_for(found.base, pages);
     uint32_t jumps[2];
-    for (int i = 0; i < 2; i++) {
-        auto tail = reinterpret_cast<uintptr_t>(bodies[i] + 22);
-        if (!branch(tail, found.base + kSites[i].resume, routines[i * 32 + 22]) ||
-            !branch(found.base + kSites[i].patch, reinterpret_cast<uintptr_t>(bodies[i]), jumps[i])) {
-            munmap(mem, size_t(page));
-            trace("libnvvideo AV1 context fix: out of branch range, not applied");
-            return;
-        }
-    }
-    __builtin___clear_cache(static_cast<char *>(mem), static_cast<char *>(mem) + page);
-    if (mprotect(mem, size_t(page), PROT_READ | PROT_EXEC)) {
-        munmap(mem, size_t(page));
-        trace("libnvvideo AV1 context fix: mprotect failed, not applied");
+    if (!routines ||
+        !branch(found.base + kSites[0].patch, reinterpret_cast<uintptr_t>(routines), jumps[0]) ||
+        !branch(found.base + kSites[1].patch, reinterpret_cast<uintptr_t>(routines + 32), jumps[1])) {
+        trace("libnvvideo AV1 context fix: no memory within branch range, not applied");
         return;
     }
     // Both sites are in one function; make its pages writable (keeping them
     // executable for other threads), store one branch each (a single aligned
     // word, safe against concurrent execution), and restore protection.
-    uintptr_t first = (found.base + kSites[0].patch) & ~uintptr_t(page - 1);
-    uintptr_t last = (found.base + kSites[1].patch + 4 + page - 1) & ~uintptr_t(page - 1);
+    long size = sysconf(_SC_PAGESIZE);
+    uintptr_t first = (found.base + kSites[0].patch) & ~uintptr_t(size - 1);
+    uintptr_t last = (found.base + kSites[1].patch + 4 + size - 1) & ~uintptr_t(size - 1);
     auto *start = reinterpret_cast<void *>(first);
     if (mprotect(start, last - first, PROT_READ | PROT_WRITE | PROT_EXEC)) {
         trace("libnvvideo AV1 context fix: cannot write libnvvideo text, not applied");
@@ -187,14 +227,18 @@ void apply() {
         __builtin___clear_cache(reinterpret_cast<char *>(at), reinterpret_cast<char *>(at + 1));
     }
     mprotect(start, last - first, PROT_READ | PROT_EXEC);
-    trace("libnvvideo AV1 context fix applied (ring entries in use are no longer reused)");
+    trace("libnvvideo AV1 context fix applied at %p (ring entries in use are no longer reused)",
+          reinterpret_cast<void *>(found.base));
 }
 
 } // namespace
 
 void fix_nvvideo_av1_context_ring() {
-    static std::once_flag once;
-    std::call_once(once, apply);
+    if (disabled())
+        return;
+    static std::mutex lock;
+    std::lock_guard<std::mutex> hold(lock);
+    apply();
 }
 
 } // namespace tegrava
