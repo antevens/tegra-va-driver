@@ -6,6 +6,7 @@
 #include "tegra.hpp"
 #include <nvbufsurface.h>
 #include <nvbufsurftransform.h>
+#include <cstring>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -156,10 +157,12 @@ std::shared_ptr<Memory> linear_copy(const Memory &source) {
     return copy;
 }
 bool zero_copy() {
-    // Off by default: with many distinct CAPTURE buffers, NVDEC fails to
-    // register them (NvRmHost1xStreamPushIncr failed) on real HEVC streams.
-    static const bool enabled = std::getenv("TEGRA_VAAPI_ZERO_COPY") &&
-                                !std::getenv("TEGRA_VAAPI_NO_ZERO_COPY");
+    // On by default; TEGRA_VAAPI_NO_ZERO_COPY=1 (or TEGRA_VAAPI_ZERO_COPY=0)
+    // disables it.
+    static const bool enabled = [] {
+        const char *zc = std::getenv("TEGRA_VAAPI_ZERO_COPY");
+        return !std::getenv("TEGRA_VAAPI_NO_ZERO_COPY") && !(zc && !std::strcmp(zc, "0"));
+    }();
     return enabled;
 }
 bool transform_surface(Memory &destination, const Memory &source) {

@@ -67,12 +67,19 @@ From the decode matrix (`tests/tegra/matrix.py`):
 - If a client waits on a picture while nothing new is submitted, the session
   is drained and reopened on the next picture.
 
-### Zero-copy (experimental, off by default: `TEGRA_VAAPI_ZERO_COPY=1`)
+### Zero-copy (on by default; `TEGRA_VAAPI_NO_ZERO_COPY=1` disables it)
 
-Known problem: on a real HEVC film in Chromium, NVDEC failed to register the
-many distinct CAPTURE buffers direct decoding uses (`NvRmHost1xStreamPushIncr
-failed`, `decoderPushSurfFalconMethodRelocShift failed`), and playback broke
-with green frames.
+Known problem:
+- On a real HEVC film in Chromium (0.3.0), NVDEC failed to register the many
+  distinct CAPTURE buffers that direct decoding uses
+  (`NvRmHost1xStreamPushIncr failed`,
+  `decoderPushSurfFalconMethodRelocShift failed`), and playback broke with
+  green frames.
+- `libnvvideo` sizes its per-picture ring buffers by the number of decode
+  surfaces. For AV1, the reference-context limit drops from 48 frames to 16
+  once there are more than about 16 surfaces. HEVC is likely affected the
+  same way.
+- If green frames appear, set `TEGRA_VAAPI_NO_ZERO_COPY=1`.
 
 Surfaces exported before decoding (as Chromium does) get block-linear storage,
 exported with its NVIDIA DRM format modifier, which NVIDIA EGL imports
@@ -128,11 +135,11 @@ Or build the Debian package with `dpkg-buildpackage -b`.
 ```sh
 tests/tegra/compare.sh -b build clip...      # bit-exact against FFmpeg's software decoders
 tests/tegra/compare.sh -b build -e clip...   # surfaces exported first, as Chromium does
-TEGRA_VAAPI_ZERO_COPY=1 tests/tegra/compare.sh -b build -e clip...   # direct decoding
+TEGRA_VAAPI_NO_ZERO_COPY=1 tests/tegra/compare.sh -b build -e clip...   # exported surfaces, copy path
 ```
 
 `-e` exports every surface before decoding, as Chromium does, which tests
-direct decoding.
+direct decoding (zero-copy is on by default).
 
 ### Decode matrix
 
@@ -221,7 +228,7 @@ crashes while hardware video is displayed.
 | `TEGRA_VAAPI_DEBUG=1` | Diagnostics, including per-picture decode latency. |
 | `TEGRA_VAAPI_DEVICE` | Decoder device (default `/dev/nvhost-nvdec`, then `/dev/v4l2-nvdec`). |
 | `TEGRA_VAAPI_DUMP=path` | Append every session's reconstructed bitstream to `path.<pid>` (opened at initialization, so it works inside a browser sandbox). |
-| `TEGRA_VAAPI_ZERO_COPY=1` | Enable experimental zero-copy (see above). |
+| `TEGRA_VAAPI_NO_ZERO_COPY=1` | Disable zero-copy, which is on by default (see above). `TEGRA_VAAPI_ZERO_COPY=0` does the same. |
 | `TEGRA_VAAPI_NO_BOOST`, `TEGRA_VAAPI_NO_VPP`, `TEGRA_VAAPI_NO_MAX_PERF` | Disable the clock boost, video processing, or the decoder's maximum-performance mode. |
 | `EGL_VISUAL_FIX_DEBUG=1` | Diagnostics from the preload library. |
 
