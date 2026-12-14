@@ -302,6 +302,9 @@ class Decoder {
     void refresh();
 };
 std::string find_device(bool &av1);
+// Fix libnvvideo's AV1 entropy-context ring (nvvideo-fix.cpp); call after
+// libnvv4l2 has loaded libnvvideo. Safe to call repeatedly.
+void fix_nvvideo_av1_context_ring();
 void copy_surface(Memory &destination, Memory &source, unsigned width, unsigned height);
 std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned height,
                                          unsigned fourcc);

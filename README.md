@@ -31,13 +31,21 @@ decode in hardware.
 
 From the decode matrix (`tests/tegra/matrix.py`):
 
-- **AV1 freezes on recent YouTube videos.** This is an NVDEC bug, and NVIDIA's
-  own `nvv4l2decoder` fails the same way.
-  - The trigger is a frame whose entropy context (`primary_ref_frame`) comes
-    from a reference written 49 or more shown frames earlier.
-  - NVDEC rejects that frame (`decode_error=2`) and repeats the last good
-    picture until the next keyframe.
+- **AV1 freezes on recent YouTube videos (fixed in 0.3.4, driver path only).**
+  - This is a bug in NVIDIA's `libnvvideo`. It keeps reference frames'
+    saved AV1 entropy contexts in a ring of 48 buffers and reuses entries
+    round-robin, even while a reference slot still uses them.
+  - A frame whose `primary_ref_frame` slot is 49 or more refreshing frames
+    old therefore loads another frame's probabilities. NVDEC rejects it
+    (`decode_error=2`) and repeats the last good picture until the next
+    keyframe.
   - YouTube's late-2026 AV1 encoder does this about once or twice a minute.
+  - At device open, the driver patches the two places in `libnvvideo` that
+    advance the ring counter. This is done in memory, only for the exact
+    known build, and can be turned off with `TEGRA_VAAPI_NVVIDEO_FIX=0`.
+    After the patch the allocator skips entries a slot still uses (see
+    `src/nvvideo-fix.cpp`).
+  - NVIDIA's own `nvv4l2decoder`, used by GStreamer, is still affected.
   - Reproducer: `tests/tegra/tools/av1_cdf_age.c` and
     `tests/tegra/data/av1-cdf-age{48,49}.ivf`. The investigation is in a
     separate repository, `nvdec-av1-freeze`.
@@ -173,11 +181,12 @@ is a driver problem.
   non-zero if any decode failed, and results are written to
   `tests/tegra/corpus/results-*.{txt,json}`.
 
-Status on L4T r36.5.2: 60 clips, 14 failed decodes. The failures are:
+Status on L4T r36.5.2 with 0.3.4: 60 clips, 12 failed decodes. The failures
+are:
 
 | Clip | Path | Result |
 | --- | --- | --- |
-| AV1 context age 49, YouTube woods | both | NVDEC bug |
+| AV1 context age 49, YouTube woods | gst | NVDEC bug; the driver works around it |
 | AV1 4:4:4 | both | not supported by NVDEC |
 | H.264 MBAFF | both | |
 | AV1 film grain | driver | |

@@ -1,6 +1,6 @@
 project(
   'tegra-va-driver', 'cpp', 'c',
-  version: '0.3.3',
+  version: '0.3.4',
   meson_version: '>=0.61.0',
   license: 'MIT',
   default_options: ['cpp_std=c++17', 'warning_level=2'],
@@ -25,6 +25,7 @@ sources = files(
   'src/decoder.cpp',
   'src/h264.cpp',
   'src/hevc.cpp',
+  'src/nvvideo-fix.cpp',
   'src/surface-copy.cpp',
   'src/cpu-copy.cpp',
   'src/tegra.cpp',

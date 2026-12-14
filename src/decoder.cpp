@@ -94,6 +94,8 @@ int open_quietly(const char *path) {
         dup2(null, STDOUT_FILENO);
     int fd = v4l2_open(path, O_RDWR | O_NONBLOCK);
     std::fflush(stdout);
+    if (fd >= 0)
+        fix_nvvideo_av1_context_ring();
     if (saved >= 0) {
         dup2(saved, STDOUT_FILENO);
         close(saved);
