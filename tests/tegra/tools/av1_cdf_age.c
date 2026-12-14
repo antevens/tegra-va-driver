@@ -3,11 +3,9 @@
  * context (CDFs, via primary_ref_frame) from a reference written N shown
  * frames earlier.
  *
- * NVDEC on Jetson Orin (L4T r36.x) fails such a frame when N >= 49: the
- * hardware reports an MB syntax error (decode_error=2, ErrorStatus 0xd) and
- * every following frame repeats the last good picture until the next
- * keyframe. Late-2026 YouTube AV1 encodes hit this, because each GOP's
- * alt-ref inherits the previous alt-ref's context about 50 frames back.
+ * Unpatched NVDEC on Jetson Orin (L4T r36.5.2) fails such a frame when
+ * N >= 49 (decode_error=2, ErrorStatus 0xd) and repeats the last good picture
+ * until the next keyframe.
  *
  *   av1_cdf_age WIDTH HEIGHT AGE TAIL in.yuv out.ivf
  *
@@ -20,7 +18,7 @@
  *   TAIL frames          LAST only again (these show the freeze)
  *
  * Build against libaom >= 3.0 (realtime encoder):
- *   cc -O2 -o av1_cdf_age av1_cdf_age.c -I<aom-src> -L<aom-build> -laom -lm -lpthread
+ *   cc -O2 -o av1_cdf_age av1_cdf_age.c -I<aom-src> -I<aom-build> -L<aom-build> -laom -lm -lpthread
  */
 #include <aom/aom_encoder.h>
 #include <aom/aomcx.h>

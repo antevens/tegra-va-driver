@@ -1,28 +1,20 @@
 // SPDX-License-Identifier: MIT
 //
-// Runtime fix for NVIDIA's AV1 entropy-context ring in libnvvideo.so
-// (Jetson Linux r36.5.2).
+// In-memory fix for libnvvideo.so's AV1 entropy-context ring (Jetson Linux
+// r36.5.2).
 //
-// libnvvideo keeps the saved AV1 entropy contexts (CDFs) of reference frames
-// in a ring of 48 buffers. After each reference-refreshing frame it copies
-// the adapted CDFs into ring entry `counter`, points the refreshed reference
-// slots at that entry, and advances counter = (counter + 1) % 48 without
-// checking whether a reference slot still uses the next entry. A frame whose
-// primary_ref_frame names a slot written 48 or more refreshing frames earlier
-// therefore loads another frame's CDFs. NVDEC reports an MB syntax error and
-// every later frame repeats the last good picture until the next keyframe.
-// YouTube's late-2026 AV1 encodes do this every 30-60 seconds, because each
-// GOP's alt-ref inherits the previous alt-ref's context about 50 frames back
+// libnvvideo stores reference frames' saved AV1 CDFs in a ring of 48 buffers
+// and takes the next entry round-robin, even when a reference slot still
+// uses it; a frame whose primary_ref_frame slot is 48 or more refreshing
+// frames old then decodes with another frame's CDFs and fails
 // (tests/tegra/tools/av1_cdf_age.c reproduces it).
 //
-// The two places that advance the counter (in libnvvideo's AV1 picture
-// setup) are redirected to small routines that pick the next entry that no
-// reference slot uses, round-robin from the old counter as before. Nothing is
-// changed on disk: the patch is applied in this process's memory, only if
-// every instruction at both sites matches the known build. libnvv4l2 unloads
-// libnvvideo when the last decoder device closes (the driver's probe at
-// initialization does this), so the check runs at every device open and
-// patches each fresh load. TEGRA_VAAPI_NVVIDEO_FIX=0 disables it.
+// The two instructions that advance the ring counter are replaced with
+// branches to routines that choose the next entry no reference slot uses.
+// The patch is applied in memory, only when every instruction at both sites
+// matches the known build. libnvv4l2 loads libnvvideo afresh when a decoder
+// device is opened after the last one closed, so the check runs at every
+// device open. TEGRA_VAAPI_NVVIDEO_FIX=0 disables it.
 #include "internal.hpp"
 
 #include <cstdint>

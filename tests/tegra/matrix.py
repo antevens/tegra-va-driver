@@ -19,7 +19,7 @@ va is a driver problem.
 Committed clips in tests/tegra/data/ are always included:
   av1-cdf-age48.ivf / av1-cdf-age49.ivf  one frame loads its entropy context
       (primary_ref_frame) from a reference 48 / 49 shown frames old. NVDEC
-      fails at >= 49 (the late-2026 YouTube AV1 freeze); 48 must pass.
+      fails at >= 49 without the driver's libnvvideo fix; 48 must pass.
       Made with tools/av1_cdf_age.c (see its header).
 
 --source is a natural-content video used to make the encoded clips (only
@@ -109,8 +109,7 @@ CASES = [
     dict(name="vp8-default", codec="vp8", src="nat", size="1280x720", n=40, args=VPX8),
     dict(name="vp8-altref-partitions", codec="vp8", src="nat", size="1280x720", n=40,
          args=VPX8 + ["-auto-alt-ref", "1", "-lag-in-frames", "16", "-slices", "4"]),
-    # Same streams in WebM: NVIDIA's pipeline hangs on VP8 in IVF but not in
-    # WebM, so both containers are tested.
+    # The same streams in WebM.
     dict(name="vp8-default-webm", codec="vp8", src="nat", size="1280x720", n=40, args=VPX8, ext=".webm"),
     dict(name="vp8-altref-partitions-webm", codec="vp8", src="nat", size="1280x720", n=40, ext=".webm",
          args=VPX8 + ["-auto-alt-ref", "1", "-lag-in-frames", "16", "-slices", "4"]),
@@ -144,15 +143,15 @@ CASES = [
     dict(name="av1-screen-content", codec="av1", src="screen", size="1280x720", n=30,
          args=AOM + ["-pix_fmt", "yuv420p", "-tune-content", "screen", "-enable-palette", "1",
                      "-enable-intrabc", "1"]),
-    # The RGB test source makes libaom pick 4:4:4 (AV1 High profile), which
-    # NVDEC does not support; kept to report how the stack handles it.
+    # The RGB test source makes libaom encode 4:4:4 (AV1 High profile), which
+    # NVDEC does not support.
     dict(name="av1-screen-content-444", codec="av1", src="screen", size="1280x720", n=30,
          args=AOM + ["-tune-content", "screen", "-enable-palette", "1", "-enable-intrabc", "1"]),
     dict(name="av1-lossless", codec="av1", src="nat", size="1280x720", n=8,
          args=AOM + ["-crf", "0", "-b:v", "0", "-aom-params", "lossless=1"]),
     dict(name="av1-realtime", codec="av1", src="nat", size="1280x720", n=30,
          args=AOM + ["-usage", "realtime"]),
-    # Imitates the late-2026 YouTube AV1 encoder that NVDEC freezes on:
+    # Encoder settings of YouTube's newer AV1 encodes:
     # 64x64 SB, no LR/warped/OBMC/compound tools, single filter.
     dict(name="av1-youtube2026-like", codec="av1", src="nat", size="1920x1080", n=30,
          args=AOM + ["-b:v", "6M", "-tile-columns", "1", "-enable-restoration", "0",
